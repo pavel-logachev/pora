@@ -3,6 +3,7 @@ import { fireEvent, render } from '@testing-library/react-native';
 
 import type { MedicationCourse } from '../../domain/medicationCourse';
 import type { MedicationEvent } from '../../domain/medicationDay';
+import { buildDoctorSummary } from './exportHistory';
 import { HistoryScreen } from './HistoryScreen';
 
 const course: MedicationCourse = {
@@ -43,16 +44,45 @@ describe('HistoryScreen', () => {
   it('shows recorded intake outcomes and exports them', async () => {
     const onExport = jest.fn();
     const view = await render(
-      <HistoryScreen courses={[course]} events={events} onExport={onExport} />,
+      <HistoryScreen
+        courses={[course]}
+        events={events}
+        now={() => new Date(2026, 6, 29, 20, 0)}
+        onExport={onExport}
+      />,
     );
 
     expect(view.getAllByText('Телмисартан 40 мг')).toHaveLength(2);
     expect(view.getByText('Принято')).toBeTruthy();
     expect(view.getByText('Пропущено')).toBeTruthy();
+    expect(view.getByText('50%')).toBeTruthy();
 
     await fireEvent.press(
-      view.getByRole('button', { name: 'Экспортировать историю' }),
+      view.getByRole('button', { name: 'Экспортировать историю в CSV' }),
     );
     expect(onExport).toHaveBeenCalledTimes(1);
+  });
+
+  it('builds a readable text summary for a doctor and opens inspected calendar days', async () => {
+    const onOpenDay = jest.fn();
+    const view = await render(
+      <HistoryScreen
+        courses={[course]}
+        events={events}
+        now={() => new Date(2026, 6, 29, 20, 0)}
+        onExport={jest.fn()}
+        onOpenDay={onOpenDay}
+      />,
+    );
+
+    await fireEvent.press(
+      view.getByRole('button', { name: /28 июля: все приемы отмечены/ }),
+    );
+    await fireEvent.press(view.getByRole('button', { name: 'Открыть этот день' }));
+    expect(onOpenDay).toHaveBeenCalledWith('2026-07-28');
+
+    const text = buildDoctorSummary([course], events, 30, '2026-07-29');
+    expect(text).toContain('Общая дисциплина: 50%');
+    expect(text).toContain('Телмисартан 40 мг');
   });
 });

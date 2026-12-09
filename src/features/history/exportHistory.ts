@@ -1,9 +1,13 @@
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
-import { Platform } from 'react-native';
+import { Platform, Share } from 'react-native';
 
-import type { MedicationCourse } from '../../domain/medicationCourse';
+import { summarizeAdherence } from '../../domain/adherence';
+import { describeSchedule } from '../../domain/courseSchedule';
+import { toLocalDayKey } from '../../domain/localDay';
+import { courseSchedule, type MedicationCourse } from '../../domain/medicationCourse';
 import type { MedicationEvent } from '../../domain/medicationDay';
+import { pluralForm } from '../../domain/stock';
 import { buildHistoryRows } from './HistoryScreen';
 
 function csvCell(value: string) {
@@ -25,6 +29,71 @@ export function buildHistoryCsv(
   return `\uFEFF${[header, ...rows]
     .map((row) => row.map(csvCell).join(';'))
     .join('\r\n')}\r\n`;
+}
+
+function formatMinutes(minutes: number) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+/** Plain-text adherence summary easy to send to a doctor in Telegram/WhatsApp. */
+export function buildDoctorSummary(
+  courses: MedicationCourse[],
+  events: MedicationEvent[],
+  periodDays = 30,
+  todayKey = toLocalDayKey(new Date()),
+) {
+  const scheduled = courses.filter((course) => courseSchedule(course).kind !== 'asNeeded');
+  const overall = summarizeAdherence(scheduled, events, todayKey, periodDays);
+  const lines: string[] = [
+    `Отчет о приеме лекарств за ${periodDays} ${pluralForm(periodDays, ['день', 'дня', 'дней'])} (по ${todayKey})`,
+  ];
+
+  if (overall.rate !== null) {
+    lines.push(
+      `Общая дисциплина: ${Math.round(overall.rate * 100)}% (${overall.taken} из ${overall.planned} приемов по расписанию)`,
+    );
+  }
+
+  if (courses.length > 0) {
+    lines.push('');
+    lines.push('Курсы:');
+    for (const course of courses) {
+      const title = `${course.medicationName}${course.strength ? ` ${course.strength}` : ''}`;
+      const schedule = courseSchedule(course);
+      const times = course.scheduledTimes.map((t) => formatMinutes(t.scheduledMinutes)).join(', ');
+      const scheduleText =
+        schedule.kind === 'asNeeded'
+          ? 'по необходимости'
+          : `${describeSchedule(schedule).toLowerCase()}${times ? ` в ${times}` : ''}`;
+      const itemSummary =
+        schedule.kind === 'asNeeded'
+          ? null
+          : summarizeAdherence([course], events, todayKey, periodDays);
+      const ratePart =
+        itemSummary && itemSummary.planned > 0 && itemSummary.rate !== null
+          ? ` – принято ${itemSummary.taken}/${itemSummary.planned} (${Math.round(itemSummary.rate * 100)}%)`
+          : '';
+      lines.push(`• ${title}, ${course.dose} (${scheduleText})${ratePart}`);
+    }
+  }
+
+  lines.push('');
+  lines.push('Сформировано в приложении «Пора»');
+  return lines.join('\n');
+}
+
+export async function shareDoctorSummary(
+  courses: MedicationCourse[],
+  events: MedicationEvent[],
+  periodDays = 30,
+) {
+  const message = buildDoctorSummary(courses, events, periodDays);
+  await Share.share({
+    title: 'Сводка приема лекарств «Пора»',
+    message,
+  });
 }
 
 export async function shareHistoryCsv(

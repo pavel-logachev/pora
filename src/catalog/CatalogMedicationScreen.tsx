@@ -1,5 +1,9 @@
-import { SQLiteProvider, useSQLiteContext } from 'expo-sqlite';
-import React, { useCallback, useEffect, useState } from 'react';
+import {
+  importDatabaseFromAssetAsync,
+  openDatabaseAsync,
+  type SQLiteDatabase,
+} from 'expo-sqlite';
+import React, { useEffect, useState } from 'react';
 
 import {
   AddMedicationScreen,
@@ -24,30 +28,33 @@ interface CatalogConnection {
   search?: SearchCatalog;
 }
 
-/** Lives inside the provider, checks the opened directory and hands a search function up to the form. */
-function CatalogProbe({ onChange }: { onChange: (connection: CatalogConnection) => void }) {
-  const db = useSQLiteContext();
+/**
+ * One catalog connection for the whole app run. It is never closed: SQLiteProvider closed the directory every
+ * time the form unmounted, while a validation or search query could still be running on a native thread. On a
+ * real OnePlus that use-after-free crashed the app (SIGSEGV in expo-sqlite) right after saving or closing the form.
+ */
+let catalogConnection: Promise<SearchCatalog> | undefined;
+let resolvedCatalog: SearchCatalog | undefined;
 
-  useEffect(() => {
-    let active = true;
-    validateMedicationCatalog(db).then(
-      () => {
-        if (active) {
-          onChange({ state: 'ready', search: (query) => searchMedicationCatalog(db, query) });
-        }
-      },
-      (error: unknown) => {
-        // A wrong or damaged directory must never suggest wrong medicines: fall back to typing the name.
-        console.error('[catalog] validation failed', error);
-        if (active) onChange({ state: 'unavailable' });
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [db, onChange]);
-
-  return null;
+function connectCatalog(): Promise<SearchCatalog> {
+  if (!catalogConnection) {
+    catalogConnection = (async () => {
+      await importDatabaseFromAssetAsync(MEDICATION_CATALOG_DATABASE_NAME, {
+        assetId: medicationCatalogAsset,
+      });
+      const db: SQLiteDatabase = await openDatabaseAsync(MEDICATION_CATALOG_DATABASE_NAME);
+      await validateMedicationCatalog(db);
+      const search: SearchCatalog = (query: string) => searchMedicationCatalog(db, query);
+      resolvedCatalog = search;
+      return search;
+    })();
+    // A failed open may be temporary (e.g. no space for the first copy): try again next time the form opens.
+    catalogConnection.catch(() => {
+      catalogConnection = undefined;
+      resolvedCatalog = undefined;
+    });
+  }
+  return catalogConnection;
 }
 
 /**
@@ -56,26 +63,33 @@ function CatalogProbe({ onChange }: { onChange: (connection: CatalogConnection) 
  * this build, the form keeps working with a hand-typed name.
  */
 export function CatalogMedicationScreen(props: CatalogScreenProps) {
-  const [connection, setConnection] = useState<CatalogConnection>({ state: 'loading' });
-  const handleOpenError = useCallback((error: unknown) => {
-    console.error('[catalog] open failed', error);
-    setConnection({ state: 'unavailable' });
+  const [connection, setConnection] = useState<CatalogConnection>(() =>
+    resolvedCatalog ? { state: 'ready', search: resolvedCatalog } : { state: 'loading' },
+  );
+
+  useEffect(() => {
+    if (resolvedCatalog) return;
+    let active = true;
+    connectCatalog().then(
+      (search) => {
+        if (active) setConnection({ state: 'ready', search });
+      },
+      (error: unknown) => {
+        // A wrong or damaged directory must never suggest wrong medicines: fall back to typing the name.
+        console.error('[catalog] open failed', error);
+        if (active) setConnection({ state: 'unavailable' });
+      },
+    );
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
-    <>
-      <AddMedicationScreen
-        {...props}
-        catalogInitializationState={connection.state}
-        searchCatalog={connection.search}
-      />
-      <SQLiteProvider
-        assetSource={{ assetId: medicationCatalogAsset }}
-        databaseName={MEDICATION_CATALOG_DATABASE_NAME}
-        onError={handleOpenError}
-      >
-        <CatalogProbe onChange={setConnection} />
-      </SQLiteProvider>
-    </>
+    <AddMedicationScreen
+      {...props}
+      catalogInitializationState={connection.state}
+      searchCatalog={connection.search}
+    />
   );
 }

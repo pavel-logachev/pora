@@ -10,7 +10,8 @@ import {
   notificationActionSkipped,
   notificationActionTaken,
 } from './notificationConstants';
-import type { MedicationNotificationJob } from './notificationPlan';
+import type { MedicationEvent } from '../domain/medicationDay';
+import { notificationJobSignature, type MedicationNotificationJob } from './notificationPlan';
 import {
   reconcileMedicationNotifications,
   type NotificationSchedulerAdapter,
@@ -33,7 +34,14 @@ export interface MedicationNotificationData extends Record<string, unknown> {
   doseId: string;
   scheduledMinutes: number;
   scheduledDayKey?: string;
+  /** `stock` reminders have no intake buttons. Missing in reminders scheduled by 1.x. */
+  kind?: 'dose' | 'repeat' | 'stock';
+  /** Fingerprint of trigger + copy so reconciliation leaves unchanged alarms untouched. */
+  planSig?: string;
 }
+
+/** Brand accent used for the notification icon tint and LED. */
+export const notificationAccent = '#0F6B58';
 
 function permissionState(status: string): NotificationPermissionState {
   if (status === 'granted') return 'granted';
@@ -48,6 +56,8 @@ function contentData(job: MedicationNotificationJob): MedicationNotificationData
     doseId: job.doseId,
     scheduledMinutes: job.scheduledMinutes,
     ...(job.scheduledDayKey ? { scheduledDayKey: job.scheduledDayKey } : {}),
+    kind: job.kind,
+    planSig: notificationJobSignature(job),
   };
 }
 
@@ -60,25 +70,39 @@ const expoNotificationAdapter: NotificationSchedulerAdapter = {
         typeof request.content.data?.source === 'string'
           ? request.content.data.source
           : undefined,
+      signature:
+        typeof request.content.data?.planSig === 'string'
+          ? request.content.data.planSig
+          : undefined,
     }));
   },
   async cancel(identifier) {
     await Notifications.cancelScheduledNotificationAsync(identifier);
   },
   async schedule(job) {
-    const trigger: Notifications.NotificationTriggerInput =
-      job.trigger.kind === 'daily'
-        ? {
-            type: Notifications.SchedulableTriggerInputTypes.DAILY,
-            hour: job.trigger.hour,
-            minute: job.trigger.minute,
-            channelId: medicationNotificationChannel,
-          }
-        : {
-            type: Notifications.SchedulableTriggerInputTypes.DATE,
-            date: job.trigger.date,
-            channelId: medicationNotificationChannel,
-          };
+    let trigger: Notifications.NotificationTriggerInput;
+    if (job.trigger.kind === 'daily') {
+      trigger = {
+        type: Notifications.SchedulableTriggerInputTypes.DAILY,
+        hour: job.trigger.hour,
+        minute: job.trigger.minute,
+        channelId: medicationNotificationChannel,
+      };
+    } else if (job.trigger.kind === 'weekly') {
+      trigger = {
+        type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+        weekday: job.trigger.weekday,
+        hour: job.trigger.hour,
+        minute: job.trigger.minute,
+        channelId: medicationNotificationChannel,
+      };
+    } else {
+      trigger = {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: job.trigger.date,
+        channelId: medicationNotificationChannel,
+      };
+    }
     await Notifications.scheduleNotificationAsync({
       identifier: job.id,
       content: {
@@ -86,9 +110,11 @@ const expoNotificationAdapter: NotificationSchedulerAdapter = {
         body: job.body,
         data: contentData(job),
         sound: 'default',
-        color: '#4658D9',
+        color: notificationAccent,
         priority: Notifications.AndroidNotificationPriority.MAX,
-        categoryIdentifier: medicationNotificationCategory,
+        ...(job.kind === 'stock'
+          ? {}
+          : { categoryIdentifier: medicationNotificationCategory }),
       },
       trigger,
     });
@@ -117,11 +143,12 @@ export async function initializeNotificationSystem() {
         importance: Notifications.AndroidImportance.MAX,
         enableVibrate: true,
         vibrationPattern: [0, 250, 180, 250],
-        lightColor: '#4658D9',
+        lightColor: notificationAccent,
         lockscreenVisibility:
           Notifications.AndroidNotificationVisibility.PUBLIC,
         bypassDnd: false,
-        sound: 'default',
+        // No `sound` key: the channel keeps the system notification sound. 'default' is looked up
+        // as a bundled file and logs an error on every start.
       },
     );
   }
@@ -136,12 +163,12 @@ export async function initializeNotificationSystem() {
       },
       {
         identifier: notificationActionPostponed,
-        buttonTitle: '+10 мин',
+        buttonTitle: 'Отложить 10 мин',
         options: { opensAppToForeground: true },
       },
       {
         identifier: notificationActionSkipped,
-        buttonTitle: 'Пропустить',
+        buttonTitle: 'Пропустил',
         options: { opensAppToForeground: true },
       },
     ],
@@ -184,38 +211,121 @@ export async function requestNotificationPermission() {
   return getNotificationCapability();
 }
 
-export async function reconcileNotificationSchedule(
+export interface ReconcileOptions {
+  events?: MedicationEvent[];
+  repeatMinutes?: number | null;
+}
+
+let reconcileQueue: Promise<number> = Promise.resolve(0);
+let reconcileGeneration = 0;
+
+/**
+ * Rebuilds the schedule. Runs one at a time and only the latest request is applied: two
+ * overlapping runs would each cancel and re-add jobs, and a run with older events could
+ * bring back repeats for a dose that was just snoozed or taken.
+ */
+export function reconcileNotificationSchedule(
   courses: MedicationCourse[],
-  now = new Date(),
-) {
-  if (Platform.OS === 'web') return 0;
-  await initializeNotificationSystem();
-  const capability = await getNotificationCapability();
-  if (capability.permission !== 'granted') return 0;
-  return reconcileMedicationNotifications(expoNotificationAdapter, courses, now);
+  options: ReconcileOptions = {},
+  now?: Date,
+): Promise<number> {
+  if (Platform.OS === 'web') return Promise.resolve(0);
+  const generation = ++reconcileGeneration;
+  reconcileQueue = reconcileQueue
+    .catch(() => 0)
+    .then(async () => {
+      if (generation !== reconcileGeneration) return 0;
+      await initializeNotificationSystem();
+      const capability = await getNotificationCapability();
+      if (capability.permission !== 'granted') return 0;
+      return reconcileMedicationNotifications(
+        expoNotificationAdapter,
+        courses,
+        now ?? new Date(),
+        options,
+      );
+    });
+  return reconcileQueue;
+}
+
+/** Removes reminders for a dose that is already answered from the notification shade. */
+export async function dismissPresentedDoseNotifications(doseId: string, dayKey?: string) {
+  if (Platform.OS === 'web') return;
+  const presented = await Notifications.getPresentedNotificationsAsync();
+  await Promise.all(
+    presented
+      .filter(({ request }) => {
+        const data = request.content.data as Record<string, unknown> | undefined;
+        if (data?.source !== 'pora-medication-reminder' || data.doseId !== doseId) return false;
+        return !dayKey || !data.scheduledDayKey || data.scheduledDayKey === dayKey;
+      })
+      .map(({ request }) => Notifications.dismissNotificationAsync(request.identifier)),
+  );
 }
 
 export async function scheduleSnoozeNotification(
   identifier: string,
   data: MedicationNotificationData,
+  title: string,
   body: string,
   date = new Date(Date.now() + 10 * 60 * 1000),
 ) {
   if (Platform.OS === 'web') return;
-  await Notifications.scheduleNotificationAsync({
-    identifier,
-    content: {
-      title: 'Пора вернуться к приему',
+  const enriched: MedicationNotificationData = {
+    ...data,
+    kind: 'repeat',
+    planSig: notificationJobSignature({
+      id: identifier,
+      kind: 'repeat',
+      courseId: data.courseId,
+      doseId: data.doseId,
+      scheduledMinutes: data.scheduledMinutes,
+      ...(data.scheduledDayKey ? { scheduledDayKey: data.scheduledDayKey } : {}),
+      title,
       body,
-      data,
-      sound: 'default',
-      color: '#4658D9',
+      trigger: { kind: 'date', date },
+    }),
+  };
+  await (reconcileQueue = reconcileQueue
+    .catch(() => 0)
+    .then(async () => {
+      await Notifications.scheduleNotificationAsync({
+        identifier,
+        content: {
+          title,
+          body,
+          data: enriched,
+          sound: 'default',
+          color: notificationAccent,
+          priority: Notifications.AndroidNotificationPriority.MAX,
+          categoryIdentifier: medicationNotificationCategory,
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date,
+          channelId: medicationNotificationChannel,
+        },
+      });
+      return 1;
+    }));
+}
+
+/** Sends a harmless reminder in a few seconds so the person can hear and see what a real one looks like. */
+export async function sendTestNotification(seconds = 5) {
+  if (Platform.OS === 'web') return;
+  await initializeNotificationSystem();
+  await Notifications.scheduleNotificationAsync({
+    identifier: `pora:test:${Date.now()}`,
+    content: {
+      title: 'Пора: проверка напоминания',
+      body: 'Так будут выглядеть напоминания о приеме. Если вы это видите и слышите, все работает.',
+      data: { source: 'pora-test' },
+      color: notificationAccent,
       priority: Notifications.AndroidNotificationPriority.MAX,
-      categoryIdentifier: medicationNotificationCategory,
     },
     trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.DATE,
-      date,
+      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+      seconds,
       channelId: medicationNotificationChannel,
     },
   });

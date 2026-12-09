@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 
 import { PoraIcon } from '../../ui/PoraIcon';
-import { radius, useStyles, useTheme, type Theme } from '../../ui/theme';
+import { font, radius, useStyles, useTheme, type Theme } from '../../ui/theme';
 
 export type AuthMode = 'register' | 'login' | 'recover';
 
@@ -281,6 +281,7 @@ const createStyles = (theme: Theme) => ({
   wordmark: {
     marginLeft: 14,
     color: theme.primaryInk,
+    fontFamily: font,
     fontSize: 28,
     fontWeight: '800' as const,
     letterSpacing: -1.5,
@@ -288,6 +289,7 @@ const createStyles = (theme: Theme) => ({
   intro: { paddingHorizontal: 20, paddingTop: 20, paddingBottom: 20 },
   eyebrow: {
     color: theme.primaryInk,
+    fontFamily: font,
     fontSize: 12,
     lineHeight: 16,
     fontWeight: '800' as const,
@@ -296,6 +298,7 @@ const createStyles = (theme: Theme) => ({
   },
   title: {
     color: theme.ink,
+    fontFamily: font,
     fontSize: 32,
     lineHeight: 38,
     fontWeight: '800' as const,
@@ -321,6 +324,7 @@ const createStyles = (theme: Theme) => ({
     borderColor: theme.line,
     backgroundColor: theme.surfaceAlt,
     color: theme.ink,
+    fontFamily: font,
     fontSize: 16,
   },
   recoveryInput: {

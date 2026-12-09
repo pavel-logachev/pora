@@ -2,7 +2,7 @@
   "expo": {
     "name": "Пора",
     "slug": "pora-medication-reminder",
-    "version": "1.1.0",
+    "version": "2.0.0",
     "scheme": "pora",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -12,9 +12,9 @@
       "bundleIdentifier": "net.logachev.pora"
     },
     "android": {
-      "versionCode": 6,
+      "versionCode": 7,
       "adaptiveIcon": {
-        "backgroundColor": "#0E3B31",
+        "backgroundColor": "#0B0D11",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -25,6 +25,7 @@
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.USE_EXACT_ALARM",
         "android.permission.VIBRATE"
       ],
       "blockedPermissions": [
@@ -34,7 +35,7 @@
       ]
     },
     "androidStatusBar": {
-      "backgroundColor": "#F5F2EA",
+      "backgroundColor": "#F6F5F1",
       "barStyle": "dark-content"
     },
     "web": {
@@ -54,13 +55,46 @@
         "expo-notifications",
         {
           "icon": "./assets/notification-icon.png",
-          "color": "#0F6B58",
+          "color": "#0E9F6E",
           "defaultChannel": "medication-reminders"
         }
       ],
       "expo-asset",
       "@react-native-community/datetimepicker",
-      "expo-font"
+      [
+        "expo-font",
+        {
+          "android": {
+            "fonts": [
+              {
+                "fontFamily": "Onest",
+                "fontDefinitions": [
+                  {
+                    "path": "./assets/fonts/Onest_400Regular.ttf",
+                    "weight": 400
+                  },
+                  {
+                    "path": "./assets/fonts/Onest_500Medium.ttf",
+                    "weight": 500
+                  },
+                  {
+                    "path": "./assets/fonts/Onest_600SemiBold.ttf",
+                    "weight": 600
+                  },
+                  {
+                    "path": "./assets/fonts/Onest_700Bold.ttf",
+                    "weight": 700
+                  },
+                  {
+                    "path": "./assets/fonts/Onest_800ExtraBold.ttf",
+                    "weight": 800
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
     ]
   }
 }

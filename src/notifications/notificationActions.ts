@@ -6,6 +6,7 @@ import {
   notificationActionTaken,
 } from './notificationConstants';
 import type { MedicationNotificationData } from './notificationService';
+import { snoozeNotificationId } from './notificationPlan';
 
 interface NotificationResponseLike {
   actionIdentifier: string;
@@ -14,6 +15,7 @@ interface NotificationResponseLike {
     request: {
       identifier: string;
       content: {
+        title?: string | null;
         body?: string | null;
         data?: Record<string, unknown>;
       };
@@ -27,6 +29,7 @@ export interface MedicationNotificationAction {
   snooze?: {
     identifier: string;
     data: MedicationNotificationData;
+    title: string;
     body: string;
     date: Date;
   };
@@ -37,8 +40,10 @@ function readMedicationData(
 ): MedicationNotificationData | null {
   if (
     value?.source !== 'pora-medication-reminder' ||
+    value.kind === 'stock' ||
     typeof value.courseId !== 'string' ||
     typeof value.doseId !== 'string' ||
+    value.doseId === '' ||
     typeof value.scheduledMinutes !== 'number'
   ) {
     return null;
@@ -78,7 +83,9 @@ export function notificationResponseToAction(
       ? toLocalDayKey(now)
       : toLocalDayKey(deliveredAt));
   const base = {
-    id: `notification:${request.identifier}:${actionIdentifier}`,
+    // Daily reminders reuse one identifier every day, so the day is part of the event id: otherwise
+    // tomorrow's «Принял» would collide with today's record and be dropped.
+    id: `notification:${request.identifier}:${dayKey}:${actionIdentifier}`,
     doseId: data.doseId,
     dayKey,
     recordedAt: now.toISOString(),
@@ -106,9 +113,11 @@ export function notificationResponseToAction(
       minutes: 10,
     },
     snooze: {
-      identifier: `${request.identifier}:snooze:10`,
+      identifier: snoozeNotificationId(data.courseId, data.doseId, dayKey),
       data,
-      body: request.content.body ?? 'Лекарство из вашего расписания',
+      title: `Вы просили напомнить: ${(request.content.title ?? '').replace(/^(Пора|Не забудьте|Отложенный прием|Вы просили напомнить): /, '') || 'лекарство'}`,
+      body: (request.content.body ?? 'Лекарство из вашего расписания').replace(/\. Еще не отмечено$/, '')
+        .replace(/^Прием в (\d{2}:\d{2})/, 'План: $1'),
       date,
     },
   };

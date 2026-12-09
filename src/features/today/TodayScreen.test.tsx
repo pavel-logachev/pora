@@ -55,7 +55,7 @@ describe('TodayScreen', () => {
 
     expect(view.getByText('Телмисартан 40 мг')).toBeTruthy();
 
-    await fireEvent.press(view.getByRole('button', { name: 'Отметить прием' }));
+    await fireEvent.press(view.getByRole('button', { name: /^Отметить прием \d\d:\d\d$/ }));
 
     expect(view.getAllByText('Магний цитрат')).toHaveLength(2);
     expect(view.getByText('Прием отмечен')).toBeTruthy();
@@ -66,6 +66,27 @@ describe('TodayScreen', () => {
 
     expect(view.getByText('Телмисартан 40 мг')).toBeTruthy();
     expect(onEvent).toHaveBeenCalledTimes(2);
+  });
+
+  it('warns that reminders are off and offers to enable them', async () => {
+    const onEnableReminders = jest.fn();
+    const view = await render(
+      <TodayScreen
+        plan={plan}
+        now={() => new Date('2026-07-28T09:02:00.000Z')}
+        remindersOff
+        onEnableReminders={onEnableReminders}
+      />,
+    );
+    await fireEvent.press(view.getByRole('button', { name: /Напоминания выключены/ }));
+    expect(onEnableReminders).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not warn about reminders when notifications are allowed', async () => {
+    const view = await render(
+      <TodayScreen plan={plan} now={() => new Date('2026-07-28T09:02:00.000Z')} />,
+    );
+    expect(view.queryByRole('button', { name: /Напоминания выключены/ })).toBeNull();
   });
 
   it('lets the user skip the current dose without recording it as taken', async () => {
@@ -150,9 +171,9 @@ describe('TodayScreen', () => {
       />,
     );
 
-    expect(view.getByText('Просрочено · 07:30')).toBeTruthy();
-    expect(view.getByText('Просрочено')).toBeTruthy();
-    expect(view.queryByText('Сейчас · до 08:00')).toBeNull();
+    expect(view.getAllByText('Просрочено').length).toBeGreaterThan(0);
+    expect(view.getByRole('button', { name: 'Отметить прием 07:30' })).toBeTruthy();
+    expect(view.queryByText('Пора принять, до 08:00')).toBeNull();
   });
 
   it('labels a future intake as next before its current window', async () => {
@@ -164,8 +185,27 @@ describe('TodayScreen', () => {
       />,
     );
 
-    expect(view.getByText('Далее · 09:00')).toBeTruthy();
+    expect(view.getByText('Следующий прием')).toBeTruthy();
     expect(view.queryByText('Сейчас')).toBeNull();
-    expect(view.getAllByText('Позже')).toHaveLength(2);
+    expect(view.getAllByText('Ожидается')).toHaveLength(2);
+  });
+
+  it('asks before marking a future intake as taken', async () => {
+    const view = await render(
+      <TodayScreen
+        plan={plan}
+        initialEvents={initialEvents}
+        now={() => new Date('2026-07-28T08:00:00')}
+      />,
+    );
+
+    await fireEvent.press(
+      view.getByRole('button', { name: /^Уже приняли\? Отметить прием: Телмисартан 40 мг, 09:00$/ }),
+    );
+    expect(view.getByText('Телмисартан 40 мг, по плану в 09:00')).toBeTruthy();
+    expect(view.getAllByText('Ожидается')).toHaveLength(2);
+
+    await fireEvent.press(view.getByRole('button', { name: 'Да, отметить прием' }));
+    expect(view.getAllByText('Ожидается')).toHaveLength(1);
   });
 });

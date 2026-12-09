@@ -7,27 +7,62 @@ import {
   MEDICATION_CATALOG_VERSION,
   catalogSourceLabel,
 } from '../../catalog/medicationCatalog';
+import { pluralForm } from '../../domain/stock';
 import { PoraIcon, type PoraIconName } from '../../ui/PoraIcon';
-import { radius, useStyles, useTheme, type Theme } from '../../ui/theme';
+import { font, radius, useStyles, useTheme, type Theme, type ThemePreference } from '../../ui/theme';
 
 export type NotificationStatus = 'granted' | 'denied' | 'not-determined';
 
 export interface SettingsScreenProps {
   accountEmail: string | null;
   notificationStatus: NotificationStatus;
+  exactAlarmsAllowed?: boolean;
+  ignoringBatteryOptimizations?: boolean;
+  /** Minutes between repeats of an unanswered reminder, or null when repeats are off. */
+  repeatMinutes?: number | null;
+  onChangeRepeatMinutes?: (value: number | null) => void;
+  /** Selected visual theme: follows system by default or forces light/dark. */
+  themePreference?: ThemePreference;
+  onChangeThemePreference?: (value: ThemePreference) => void;
   appVersion?: string;
   onBack: () => void;
-  onOpenAccount: () => void;
+  /** Missing in the offline edition: there is no account at all. */
+  onOpenAccount?: () => void;
   onConfigureNotifications: () => void;
+  /** Sends a test reminder in a few seconds. */
+  onTestNotification?: () => void;
   onExport: () => void;
   onOpenPrivacy: () => void;
-  onOpenTerms: () => void;
+  onOpenTerms?: () => void;
 }
 
-function notificationCopy(status: NotificationStatus) {
+const repeatChoices: { value: number | null; label: string }[] = [
+  { value: null, label: 'Выкл.' },
+  { value: 5, label: '5 мин' },
+  { value: 15, label: '15 мин' },
+  { value: 30, label: '30 мин' },
+];
+
+const themeChoices: { value: ThemePreference; label: string; caption: string }[] = [
+  { value: 'system', label: 'Система', caption: 'Подстраивается под настройки телефона' },
+  { value: 'light', label: 'Светлая', caption: 'Всегда светлая тема' },
+  { value: 'dark', label: 'Темная', caption: 'Всегда темная тема' },
+];
+
+function notificationCopy(
+  status: NotificationStatus,
+  exactAlarmsAllowed: boolean,
+  ignoringBatteryOptimizations: boolean,
+) {
   switch (status) {
     case 'granted':
-      return { label: 'Разрешены', tone: 'success' as const };
+      if (!exactAlarmsAllowed) {
+        return { label: 'Нужны точные будильники', tone: 'warning' as const };
+      }
+      if (!ignoringBatteryOptimizations) {
+        return { label: 'Разрешены · проверьте батарею', tone: 'warning' as const };
+      }
+      return { label: 'Все настроено', tone: 'success' as const };
     case 'denied':
       return { label: 'Отключены в системе', tone: 'danger' as const };
     case 'not-determined':
@@ -36,29 +71,75 @@ function notificationCopy(status: NotificationStatus) {
 }
 
 function formatCount(value: number) {
-  return value.toLocaleString('ru-RU').replace(/ /g, ' ');
+  return value.toLocaleString('ru-RU').replace(/\s/g, '\u00a0');
 }
 
 export function SettingsScreen({
   accountEmail,
   notificationStatus,
+  exactAlarmsAllowed = true,
+  ignoringBatteryOptimizations = true,
+  repeatMinutes = null,
+  onChangeRepeatMinutes,
+  themePreference = 'system',
+  onChangeThemePreference,
   appVersion = defaultAppVersion,
   onBack,
   onOpenAccount,
   onConfigureNotifications,
+  onTestNotification,
   onExport,
   onOpenPrivacy,
   onOpenTerms,
 }: SettingsScreenProps) {
   const theme = useTheme();
   const styles = useStyles(createStyles);
-  const notification = notificationCopy(notificationStatus);
+  const notification = notificationCopy(
+    notificationStatus,
+    exactAlarmsAllowed,
+    ignoringBatteryOptimizations,
+  );
 
-  function icon(name: PoraIconName) {
+  function Row({
+    icon,
+    title,
+    value,
+    valueTone,
+    onPress,
+    accessibilityLabel,
+    first,
+  }: {
+    icon: PoraIconName;
+    title: string;
+    value?: string;
+    valueTone?: 'success' | 'warning' | 'danger';
+    onPress?: () => void;
+    accessibilityLabel?: string;
+    first?: boolean;
+  }) {
     return (
-      <View style={styles.iconBox}>
-        <PoraIcon color={theme.primaryInk} name={name} size={24} />
-      </View>
+      <Pressable
+        accessibilityLabel={accessibilityLabel ?? title}
+        accessibilityRole="button"
+        disabled={!onPress}
+        onPress={onPress}
+        style={({ pressed }) => [
+          styles.row,
+          !first && styles.rowBorder,
+          pressed && styles.rowPressed,
+        ]}
+      >
+        <View style={styles.iconTile}>
+          <PoraIcon color={theme.ink} name={icon} size={19} />
+        </View>
+        <View style={styles.rowCopy}>
+          <Text style={styles.rowTitle}>{title}</Text>
+          {value ? (
+            <Text style={[styles.rowValue, valueTone && styles[`tone_${valueTone}`]]}>{value}</Text>
+          ) : null}
+        </View>
+        {onPress ? <PoraIcon color={theme.placeholder} name="chevron-right" size={20} /> : null}
+      </Pressable>
     );
   }
 
@@ -71,123 +152,175 @@ export function SettingsScreen({
           onPress={onBack}
           style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
         >
-          <PoraIcon color={theme.ink} name="arrow-left" size={24} />
+          <PoraIcon color={theme.ink} name="arrow-left" size={22} />
         </Pressable>
-        <View>
-          <Text style={styles.eyebrow}>ПОРА</Text>
-          <Text style={styles.title}>Настройки</Text>
+        <View style={styles.headerCopy}>
+          <Text style={styles.eyebrow}>ПРИЛОЖЕНИЕ</Text>
+          <Text accessibilityRole="header" style={styles.title}>
+            Настройки
+          </Text>
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <Text style={styles.groupTitle}>Напоминания</Text>
         <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            {icon('account-outline')}
-            <View style={styles.cardCopy}>
-              <Text style={styles.cardTitle}>Аккаунт и резервная копия</Text>
-              <Text style={styles.statusText}>{accountEmail ?? 'Без аккаунта'}</Text>
-            </View>
-          </View>
-          <Text style={styles.description}>
-            Аккаунт синхронизирует личные курсы и историю между устройствами. Напоминания работают локально и без входа.
-          </Text>
-          <Pressable
-            accessibilityLabel="Настроить аккаунт и синхронизацию"
-            accessibilityRole="button"
-            onPress={onOpenAccount}
-            style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
-          >
-            <Text style={styles.primaryButtonText}>
-              {accountEmail ? 'Управление аккаунтом' : 'Войти или зарегистрироваться'}
-            </Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            {icon('alarm')}
-            <View style={styles.cardCopy}>
-              <Text style={styles.cardTitle}>Напоминания</Text>
-              <Text style={[styles.statusText, styles[`status_${notification.tone}`]]}>
-                {notification.label}
-              </Text>
-            </View>
-          </View>
-          <Text style={styles.description}>
-            Android может потребовать отдельное разрешение на точные будильники. «Пора» покажет только необходимые системные шаги.
-          </Text>
-          <Pressable
+          <Row
             accessibilityLabel="Настроить уведомления"
-            accessibilityRole="button"
+            first
+            icon="bell-outline"
             onPress={onConfigureNotifications}
-            style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}
-          >
-            <Text style={styles.secondaryButtonText}>Проверить и настроить</Text>
-          </Pressable>
+            title="Надежность напоминаний"
+            value={notification.label}
+            valueTone={notification.tone}
+          />
+          {onTestNotification && notificationStatus === 'granted' ? (
+            <Row
+              accessibilityLabel="Прислать проверочное напоминание"
+              icon="bell-check-outline"
+              onPress={onTestNotification}
+              title="Проверить напоминание"
+              value="Пробное уведомление через 5 секунд"
+            />
+          ) : null}
+          {onChangeRepeatMinutes ? (
+            <View style={[styles.rowBlock, styles.rowBorder]}>
+              <View style={styles.rowBlockHead}>
+                <View style={styles.iconTile}>
+                  <PoraIcon color={theme.ink} name="bell-ring-outline" size={19} />
+                </View>
+                <View style={styles.rowCopy}>
+                  <Text style={styles.rowTitle}>Повторять напоминание</Text>
+                  <Text style={styles.rowValue}>
+                    До трех раз, пока прием не отмечен
+                  </Text>
+                </View>
+              </View>
+              <View accessibilityRole="radiogroup" style={styles.choices}>
+                {repeatChoices.map((choice) => {
+                  const active = choice.value === repeatMinutes;
+                  return (
+                    <Pressable
+                      accessibilityLabel={`Повтор: ${choice.label}`}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: active }}
+                      key={choice.label}
+                      onPress={() => onChangeRepeatMinutes(choice.value)}
+                      style={({ pressed }) => [
+                        styles.choice,
+                        active && styles.choiceActive,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
+                        {choice.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
         </View>
 
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            {icon('file-export-outline')}
-            <View style={styles.cardCopy}>
-              <Text style={styles.cardTitle}>Экспорт</Text>
-              <Text style={styles.statusText}>CSV с фактической историей</Text>
+        {onChangeThemePreference ? (
+          <>
+            <Text style={styles.groupTitle}>Оформление</Text>
+            <View style={styles.card}>
+              <View style={styles.rowBlock}>
+                <View style={styles.rowBlockHead}>
+                  <View style={styles.iconTile}>
+                    <PoraIcon color={theme.ink} name="theme-light-dark" size={19} />
+                  </View>
+                  <View style={styles.rowCopy}>
+                    <Text style={styles.rowTitle}>Тема приложения</Text>
+                    <Text style={styles.rowValue}>
+                      {themeChoices.find((item) => item.value === themePreference)?.caption}
+                    </Text>
+                  </View>
+                </View>
+                <View accessibilityRole="radiogroup" style={styles.choices}>
+                  {themeChoices.map((choice) => {
+                    const active = choice.value === themePreference;
+                    return (
+                      <Pressable
+                        accessibilityLabel={`Тема: ${choice.label}`}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: active }}
+                        key={choice.value}
+                        onPress={() => onChangeThemePreference(choice.value)}
+                        style={({ pressed }) => [
+                          styles.choice,
+                          active && styles.choiceActive,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
+                          {choice.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
             </View>
-          </View>
-          <Text style={styles.description}>
-            Файл можно сохранить на устройство или отправить врачу. В экспорт попадают пользовательские отметки, а не медицинские рекомендации.
-          </Text>
-          <Pressable
-            accessibilityLabel="Экспортировать данные из настроек"
-            accessibilityRole="button"
+          </>
+        ) : null}
+
+        <Text style={styles.groupTitle}>Данные</Text>
+        <View style={styles.card}>
+          {onOpenAccount ? (
+            <Row
+              accessibilityLabel="Настроить аккаунт и синхронизацию"
+              first
+              icon="account-sync-outline"
+              onPress={onOpenAccount}
+              title="Аккаунт и синхронизация"
+              value={accountEmail ?? 'Без аккаунта'}
+            />
+          ) : null}
+          <Row
+            accessibilityLabel="Экспортировать историю в CSV"
+            first={!onOpenAccount}
+            icon="tray-arrow-up"
             onPress={onExport}
-            style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}
-          >
-            <Text style={styles.secondaryButtonText}>Экспортировать историю</Text>
-          </Pressable>
+            title="Экспорт истории в CSV"
+            value="Таблица для врача или для себя"
+          />
+          <Row
+            accessibilityLabel="Как хранятся данные"
+            icon="shield-lock-outline"
+            onPress={onOpenPrivacy}
+            title="Конфиденциальность"
+            value={onOpenAccount ? 'Что хранится и где' : 'Только на этом телефоне, без сети'}
+          />
+          {onOpenTerms ? (
+            <Row icon="file-document-outline" onPress={onOpenTerms} title="Условия использования" />
+          ) : null}
         </View>
 
+        <Text style={styles.groupTitle}>Справочник</Text>
         <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            {icon('database-search-outline')}
-            <View style={styles.cardCopy}>
-              <Text style={styles.cardTitle}>Справочник лекарств</Text>
-              <Text style={styles.statusText}>
-                {catalogSourceLabel(MEDICATION_CATALOG_VERSION)}
-              </Text>
+          <View style={styles.rowBlock}>
+            <View style={styles.rowBlockHead}>
+              <View style={styles.iconTile}>
+                <PoraIcon color={theme.ink} name="book-open-variant" size={19} />
+              </View>
+              <View style={styles.rowCopy}>
+                <Text style={styles.rowTitle}>
+                  {formatCount(MEDICATION_CATALOG_RECORD_COUNT)}{' '}
+                  {pluralForm(MEDICATION_CATALOG_RECORD_COUNT, ['препарат', 'препарата', 'препаратов'])} офлайн
+                </Text>
+                <Text style={styles.rowValue}>{catalogSourceLabel(MEDICATION_CATALOG_VERSION)}</Text>
+              </View>
             </View>
           </View>
-          <Text style={styles.description}>
-            {formatCount(MEDICATION_CATALOG_RECORD_COUNT)} препаратов лежат на телефоне и работают без интернета. Справочник только подсказывает название, форму и действующее вещество — назначение остаётся вашим.
-          </Text>
         </View>
 
-        <View style={styles.privacyCard}>
-          <Text style={styles.privacyTitle}>Данные и безопасность</Text>
-          <Text style={styles.privacyText}>
-            Курсы и напоминания сначала сохраняются только на телефоне. Каталожные данные и пользовательские назначения — разные сущности. «Пора» не ставит диагноз и не меняет назначение врача.
-          </Text>
-          <View style={styles.legalLinks}>
-            <Pressable
-              accessibilityRole="link"
-              accessibilityLabel="Политика конфиденциальности"
-              onPress={onOpenPrivacy}
-              style={({ pressed }) => [styles.legalButton, pressed && styles.pressed]}
-            >
-              <Text style={styles.legalText}>Конфиденциальность</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="link"
-              accessibilityLabel="Условия использования"
-              onPress={onOpenTerms}
-              style={({ pressed }) => [styles.legalButton, pressed && styles.pressed]}
-            >
-              <Text style={styles.legalText}>Условия</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        <Text style={styles.version}>Пора · версия {appVersion}</Text>
+        <Text style={styles.footnote}>
+          Приложение напоминает о приеме и ведет учет. Оно не ставит диагноз и не меняет назначение врача.
+        </Text>
+        <Text style={styles.version}>Пора, версия {appVersion}</Text>
       </ScrollView>
     </View>
   );
@@ -197,96 +330,128 @@ const createStyles = (theme: Theme) => ({
   screen: { flex: 1, backgroundColor: theme.bg },
   header: {
     paddingHorizontal: 16,
-    paddingTop: 12,
+    paddingTop: 10,
     paddingBottom: 10,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
-    gap: 14,
+    gap: 12,
   },
   backButton: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
     backgroundColor: theme.surface,
     borderWidth: 1,
     borderColor: theme.line,
   },
+  headerCopy: { flex: 1 },
   eyebrow: {
-    color: theme.primaryInk,
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '800' as const,
+    color: theme.muted,
+    fontFamily: font,
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '700' as const,
     letterSpacing: 1,
   },
   title: {
+    marginTop: 1,
     color: theme.ink,
-    fontSize: 30,
-    lineHeight: 36,
+    fontFamily: font,
+    fontSize: 26,
+    lineHeight: 31,
     fontWeight: '800' as const,
-    letterSpacing: -0.8,
+    letterSpacing: -0.6,
   },
-  content: { padding: 16, paddingBottom: 40, gap: 14 },
+  content: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 40 },
+  groupTitle: {
+    marginTop: 18,
+    marginBottom: 8,
+    color: theme.muted,
+    fontFamily: font,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '700' as const,
+  },
   card: {
-    borderRadius: radius.lg,
+    overflow: 'hidden' as const,
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: theme.line,
     backgroundColor: theme.surface,
-    padding: 16,
   },
-  cardHeader: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 12 },
-  iconBox: {
-    width: 46,
-    height: 46,
-    borderRadius: 15,
+  row: {
+    minHeight: 62,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 12,
+  },
+  rowBorder: { borderTopWidth: 1, borderTopColor: theme.line },
+  rowPressed: { backgroundColor: theme.surfaceAlt },
+  iconTile: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
-    backgroundColor: theme.primarySoft,
+    backgroundColor: theme.surfaceAlt,
   },
-  cardCopy: { flex: 1, minWidth: 0 },
-  cardTitle: { color: theme.ink, fontSize: 16, lineHeight: 21, fontWeight: '800' as const },
-  statusText: { color: theme.muted, fontSize: 13, lineHeight: 18, marginTop: 2 },
-  status_success: { color: theme.success, fontWeight: '800' as const },
-  status_warning: { color: theme.warning, fontWeight: '800' as const },
-  status_danger: { color: theme.danger, fontWeight: '800' as const },
-  description: { color: theme.muted, fontSize: 14, lineHeight: 20, marginTop: 12 },
-  primaryButton: {
-    minHeight: 50,
-    marginTop: 14,
-    borderRadius: 16,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    backgroundColor: theme.primary,
+  rowCopy: { flex: 1, minWidth: 0 },
+  rowTitle: {
+    color: theme.ink,
+    fontFamily: font,
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '700' as const,
   },
-  primaryButtonText: { color: theme.onPrimary, fontSize: 15, fontWeight: '800' as const },
-  secondaryButton: {
-    minHeight: 50,
-    marginTop: 14,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: theme.primary,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
+  rowValue: {
+    marginTop: 2,
+    color: theme.muted,
+    fontFamily: font,
+    fontSize: 13,
+    lineHeight: 18,
   },
-  secondaryButtonText: { color: theme.primaryInk, fontSize: 15, fontWeight: '800' as const },
-  privacyCard: {
-    borderRadius: radius.lg,
-    padding: 16,
-    backgroundColor: theme.primarySoft,
-  },
-  privacyTitle: { color: theme.primaryInk, fontSize: 15, lineHeight: 20, fontWeight: '800' as const },
-  privacyText: { color: theme.ink, fontSize: 13, lineHeight: 19, marginTop: 6 },
-  legalLinks: { flexDirection: 'row' as const, gap: 8, marginTop: 12 },
-  legalButton: {
-    flex: 1,
-    minHeight: 46,
+  tone_success: { color: theme.success, fontWeight: '600' as const },
+  tone_warning: { color: theme.warning, fontWeight: '600' as const },
+  tone_danger: { color: theme.danger, fontWeight: '600' as const },
+  rowBlock: { paddingHorizontal: 14, paddingVertical: 13, gap: 12 },
+  rowBlockHead: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 12 },
+  choices: {
+    flexDirection: 'row' as const,
+    padding: 4,
     borderRadius: 14,
+    backgroundColor: theme.surfaceAlt,
+  },
+  choice: {
+    flex: 1,
+    minHeight: 38,
+    borderRadius: 10,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
-    backgroundColor: theme.surface,
   },
-  legalText: { color: theme.primaryInk, fontSize: 13, fontWeight: '800' as const },
-  version: { color: theme.muted, fontSize: 12, textAlign: 'center' as const, marginTop: 4 },
-  pressed: { opacity: 0.78, transform: [{ scale: 0.98 }] },
+  choiceActive: { backgroundColor: theme.primary },
+  choiceText: {
+    color: theme.muted,
+    fontFamily: font,
+    fontSize: 13,
+    fontWeight: '600' as const,
+  },
+  choiceTextActive: { color: theme.onPrimary, fontWeight: '700' as const },
+  footnote: {
+    marginTop: 22,
+    color: theme.muted,
+    fontFamily: font,
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  version: {
+    marginTop: 6,
+    color: theme.muted,
+    fontFamily: font,
+    fontSize: 12,
+  },
+  pressed: { opacity: 0.78 },
 });

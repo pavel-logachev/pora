@@ -1,7 +1,10 @@
+import { toLocalDayKey } from './localDay';
+
 export type DoseStatus = 'taken' | 'skipped' | 'due' | 'postponed' | 'upcoming';
 
 export interface MedicationPlanItem {
   id: string;
+  courseId?: string;
   medicationName: string;
   strength?: string;
   dose: string;
@@ -13,6 +16,14 @@ export interface MedicationEventSnapshot {
   medicationName?: string;
   strength?: string;
   dose?: string;
+  courseId?: string;
+  /** How much the stock changed with this event (negative for an intake). Undo restores it. */
+  stockDelta?: number;
+}
+
+/** Dose id used for intakes of an «as needed» course: it has no fixed times. */
+export function asNeededDoseId(courseId: string) {
+  return `as-needed:${courseId}`;
 }
 
 export interface TakenMedicationEvent extends MedicationEventSnapshot {
@@ -21,6 +32,8 @@ export interface TakenMedicationEvent extends MedicationEventSnapshot {
   doseId: string;
   dayKey?: string;
   recordedAt: string;
+  /** When the dose was actually taken, if the person marked it later. Defaults to recordedAt. */
+  takenAt?: string;
 }
 
 export interface PostponedMedicationEvent extends MedicationEventSnapshot {
@@ -57,6 +70,8 @@ export type MedicationEvent =
 export interface MedicationDoseProjection extends MedicationPlanItem {
   displayMinutes: number;
   status: DoseStatus;
+  /** When the dose was marked taken or skipped (ISO), for «Принято в 08:12». */
+  answeredAt?: string;
 }
 
 export interface MedicationDayProjection {
@@ -89,25 +104,41 @@ export function projectMedicationDay(
       event.type !== 'undone' && !undoneEventIds.has(event.id),
   );
   const terminalStatusByDose = new Map<string, 'taken' | 'skipped'>();
-  const postponedMinutesByDose = new Map<string, number>();
+  const answeredAtByDose = new Map<string, string>();
+  const postponementsByDose = new Map<string, PostponedMedicationEvent[]>();
   for (const event of activeEvents) {
     if (event.type === 'taken' || event.type === 'skipped') {
       terminalStatusByDose.set(event.doseId, event.type);
+      answeredAtByDose.set(event.doseId, event.recordedAt);
     } else {
-      postponedMinutesByDose.set(
-        event.doseId,
-        (postponedMinutesByDose.get(event.doseId) ?? 0) + event.minutes,
-      );
+      postponementsByDose.set(event.doseId, [
+        ...(postponementsByDose.get(event.doseId) ?? []),
+        event,
+      ]);
     }
+  }
+  // A postponement counts from the moment it was pressed: «+10 мин» at 20:15 means 20:25,
+  // even if the dose was planned for 20:00.
+  function postponedUntil(scheduledMinutes: number, postponements: PostponedMedicationEvent[]) {
+    let until = scheduledMinutes;
+    for (const event of postponements) {
+      const pressed = new Date(event.recordedAt);
+      const pressedMinutes =
+        !dayKey || toLocalDayKey(pressed) === dayKey
+          ? pressed.getHours() * 60 + pressed.getMinutes()
+          : scheduledMinutes;
+      until = Math.max(until + event.minutes, pressedMinutes + event.minutes);
+    }
+    return Math.min(until, 24 * 60 - 1);
   }
   let dueAssigned = false;
 
   const doses = plan.map((item) => {
     const terminalStatus = terminalStatusByDose.get(item.id);
-    const postponedMinutes = postponedMinutesByDose.get(item.id) ?? 0;
+    const postponements = postponementsByDose.get(item.id) ?? [];
     const status: DoseStatus = terminalStatus
       ? terminalStatus
-      : postponedMinutes > 0
+      : postponements.length > 0
         ? 'postponed'
         : !dueAssigned
           ? 'due'
@@ -119,8 +150,12 @@ export function projectMedicationDay(
 
     return {
       ...item,
-      displayMinutes: item.scheduledMinutes + postponedMinutes,
+      displayMinutes:
+        postponements.length > 0 && !terminalStatus
+          ? postponedUntil(item.scheduledMinutes, postponements)
+          : item.scheduledMinutes,
       status,
+      ...(terminalStatus ? { answeredAt: answeredAtByDose.get(item.id) } : {}),
     };
   });
   const completedCount = doses.filter(({ status }) => status === 'taken').length;

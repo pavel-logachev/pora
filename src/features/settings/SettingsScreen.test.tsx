@@ -33,4 +33,28 @@ describe('SettingsScreen', () => {
     expect(onOpenAccount).toHaveBeenCalledTimes(1);
     expect(onConfigureNotifications).toHaveBeenCalledTimes(1);
   });
+
+  it('lets the user switch theme between system, light and dark', async () => {
+    const onChangeThemePreference = jest.fn();
+    const view = await render(
+      <SettingsScreen
+        accountEmail={null}
+        notificationStatus="granted"
+        onBack={jest.fn()}
+        onChangeThemePreference={onChangeThemePreference}
+        onConfigureNotifications={jest.fn()}
+        onExport={jest.fn()}
+        onOpenPrivacy={jest.fn()}
+        themePreference="system"
+      />,
+    );
+
+    expect(view.getByText('Подстраивается под настройки телефона')).toBeTruthy();
+
+    await fireEvent.press(view.getByRole('radio', { name: 'Тема: Светлая' }));
+    await fireEvent.press(view.getByRole('radio', { name: 'Тема: Темная' }));
+
+    expect(onChangeThemePreference).toHaveBeenNthCalledWith(1, 'light');
+    expect(onChangeThemePreference).toHaveBeenNthCalledWith(2, 'dark');
+  });
 });

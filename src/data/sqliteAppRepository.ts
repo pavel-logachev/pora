@@ -1,6 +1,8 @@
 import { randomUUID } from 'expo-crypto';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
+import { normalizeSchedule, type CourseSchedule } from '../domain/courseSchedule';
+import { parseDoseAmount, roundStock } from '../domain/stock';
 import {
   catalogReferenceKeys,
   normalizeCourseInput,
@@ -8,7 +10,7 @@ import {
   type MedicationCourse,
   type NewMedicationCourseInput,
 } from '../domain/medicationCourse';
-import type { MedicationEvent } from '../domain/medicationDay';
+import { projectMedicationDay, type MedicationEvent } from '../domain/medicationDay';
 import type {
   AppRepository,
   RemoteSyncEvent,
@@ -35,6 +37,7 @@ interface CourseRow {
   food_relation: string | null;
   start_day: string;
   end_day: string | null;
+  schedule_json: string | null;
   is_paused: number;
   created_at: string;
   updated_at: string;
@@ -121,14 +124,15 @@ async function writeCourseProjection(
   await db.runAsync(
     `INSERT INTO courses (
       id, medication_id, dose, food_relation, start_day, end_day,
-      is_paused, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      schedule_json, is_paused, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       medication_id = excluded.medication_id,
       dose = excluded.dose,
       food_relation = excluded.food_relation,
       start_day = excluded.start_day,
       end_day = excluded.end_day,
+      schedule_json = excluded.schedule_json,
       is_paused = excluded.is_paused,
       updated_at = excluded.updated_at`,
     course.id,
@@ -137,6 +141,9 @@ async function writeCourseProjection(
     course.foodRelation ?? null,
     course.startDay,
     course.endDay,
+    course.schedule && course.schedule.kind !== 'daily'
+      ? JSON.stringify(normalizeSchedule(course.schedule))
+      : null,
     course.isPaused ? 1 : 0,
     course.createdAt,
     course.updatedAt,
@@ -209,6 +216,20 @@ const clearedCatalogFields = {
   manufacturer: undefined,
 } as const;
 
+/** Daily courses keep no schedule field, exactly like courses saved before 2.0. */
+function scheduleField(value: unknown): { schedule?: CourseSchedule } {
+  const schedule = normalizeSchedule(value);
+  return schedule.kind === 'daily' ? {} : { schedule };
+}
+
+function safeJson(value: string): unknown {
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 function rowToCourse(row: CourseRow, times: CourseTimeRow[]): MedicationCourse {
   return {
     id: row.id,
@@ -229,6 +250,7 @@ function rowToCourse(row: CourseRow, times: CourseTimeRow[]): MedicationCourse {
     ...(row.food_relation ? { foodRelation: row.food_relation } : {}),
     startDay: row.start_day,
     endDay: row.end_day,
+    ...scheduleField(row.schedule_json ? safeJson(row.schedule_json) : null),
     isPaused: row.is_paused === 1,
     scheduledTimes: times
       .filter(({ course_id }) => course_id === row.id)
@@ -270,7 +292,7 @@ export function createSqliteAppRepository(
           m.catalog_source, m.catalog_version, m.catalog_item_uuid,
           m.catalog_item_code, m.inn, m.registration_number, m.manufacturer,
           m.stock_quantity, m.stock_unit, m.low_stock_threshold,
-          c.dose, c.food_relation, c.start_day, c.end_day, c.is_paused,
+          c.dose, c.food_relation, c.start_day, c.end_day, c.schedule_json, c.is_paused,
           c.created_at, c.updated_at
         FROM courses c
         JOIN medications m ON m.id = c.medication_id
@@ -300,6 +322,17 @@ export function createSqliteAppRepository(
     });
   }
 
+  async function loadEvents(): Promise<MedicationEvent[]> {
+    const rows = await db.getAllAsync<EventRow>(
+      `SELECT event_id, event_type, aggregate_id, occurred_at, payload_json,
+              sync_status, server_sequence
+       FROM domain_events
+       WHERE event_type LIKE 'intake.%'
+       ORDER BY occurred_at, event_id`,
+    );
+    return rows.map(({ payload_json }) => parsePayload(payload_json) as unknown as MedicationEvent);
+  }
+
   return {
     createCourse(input) {
       return enqueue(async () => {
@@ -317,6 +350,7 @@ export function createSqliteAppRepository(
             : {}),
           startDay: normalized.startDay,
           endDay: normalized.endDay,
+          ...scheduleField(normalized.schedule),
           isPaused: false,
           scheduledTimes: normalized.scheduledMinutes.map((scheduledMinutes) => ({
             id: createId(),
@@ -341,8 +375,9 @@ export function createSqliteAppRepository(
         const previousTimes = new Map(
           existing.scheduledTimes.map((time) => [time.scheduledMinutes, time.id]),
         );
+        const { schedule: _previousSchedule, ...existingBase } = existing;
         const course: MedicationCourse = {
-          ...existing,
+          ...existingBase,
           medicationName: normalized.medicationName,
           ...(normalized.strength
             ? { strength: normalized.strength }
@@ -356,6 +391,7 @@ export function createSqliteAppRepository(
             : { foodRelation: undefined }),
           startDay: normalized.startDay,
           endDay: normalized.endDay,
+          ...scheduleField(normalized.schedule),
           scheduledTimes: normalized.scheduledMinutes.map((scheduledMinutes) => ({
             id: previousTimes.get(scheduledMinutes) ?? createId(),
             scheduledMinutes,
@@ -405,42 +441,123 @@ export function createSqliteAppRepository(
 
     listCourses,
 
-    async loadMedicationEvents() {
-      const rows = await db.getAllAsync<EventRow>(
-        `SELECT event_id, event_type, aggregate_id, occurred_at, payload_json,
-                sync_status, server_sequence
-         FROM domain_events
-         WHERE event_type LIKE 'intake.%'
-         ORDER BY occurred_at, event_id`,
-      );
-      return rows.map(({ payload_json }) => parsePayload(payload_json) as unknown as MedicationEvent);
-    },
+    loadMedicationEvents: loadEvents,
 
     appendMedicationEvent(event) {
       return enqueue(async () => {
+        // A notification action can be delivered twice; the second copy must not touch the stock again.
+        const existing = await db.getFirstAsync<{ event_id: string }>(
+          'SELECT event_id FROM domain_events WHERE event_id = ?',
+          event.id,
+        );
+        if (existing) return;
+
+        // The same scheduled dose can be answered from the reminder, its repeat and the app. Only the first
+        // answer counts until it is undone, so the stock is never charged twice.
+        if (
+          (event.type === 'taken' || event.type === 'skipped') &&
+          !event.doseId.startsWith('as-needed:')
+        ) {
+          const history = await loadEvents();
+          const state = projectMedicationDay(
+            [{ id: event.doseId, medicationName: '', dose: '', scheduledMinutes: 0 }],
+            history,
+            event.dayKey,
+          );
+          const status = state.doses[0]?.status;
+          if (status === 'taken' || status === 'skipped') return;
+        }
+
+        const courses = await listCourses();
         let payload: MedicationEvent = event;
+        let stockCourse: MedicationCourse | undefined;
+        let stockDelta = 0;
+
         if (event.type !== 'undone') {
-          const course = (await listCourses()).find((candidate) =>
-            candidate.scheduledTimes.some((time) => time.id === event.doseId),
+          const course = courses.find(
+            (candidate) =>
+              candidate.id === event.courseId ||
+              event.doseId === `as-needed:${candidate.id}` ||
+              candidate.scheduledTimes.some((time) => time.id === event.doseId),
           );
           if (course) {
             payload = {
               ...event,
+              courseId: course.id,
               medicationName: course.medicationName,
               ...(course.strength ? { strength: course.strength } : {}),
               dose: course.dose,
             };
+            const amount = parseDoseAmount(course.dose);
+            if (event.type === 'taken' && course.stockQuantity !== null && amount) {
+              stockCourse = course;
+              stockDelta = -amount;
+              payload = { ...payload, stockDelta };
+            }
+          }
+        } else {
+          const target = await db.getFirstAsync<{ payload_json: string }>(
+            'SELECT payload_json FROM domain_events WHERE event_id = ?',
+            event.targetEventId,
+          );
+          if (target) {
+            const targetPayload = parsePayload(target.payload_json);
+            if (
+              typeof targetPayload.stockDelta === 'number' &&
+              typeof targetPayload.courseId === 'string'
+            ) {
+              stockCourse = courses.find(({ id }) => id === targetPayload.courseId);
+              stockDelta = -targetPayload.stockDelta;
+            }
           }
         }
-        await insertDomainEvent(db, {
-          eventId: event.id,
-          eventType: `intake.${event.type}`,
-          aggregateId:
-            event.type === 'undone' ? event.targetEventId : event.doseId,
-          occurredAt: event.recordedAt,
-          payload: asPayload(payload),
-          syncStatus: 'pending',
+
+        await db.withTransactionAsync(async () => {
+          await insertDomainEvent(db, {
+            eventId: event.id,
+            eventType: `intake.${event.type}`,
+            aggregateId:
+              event.type === 'undone' ? event.targetEventId : event.doseId,
+            occurredAt: event.recordedAt,
+            payload: asPayload(payload),
+            syncStatus: 'pending',
+          });
+          if (stockCourse && stockDelta && stockCourse.stockQuantity !== null) {
+            const updated: MedicationCourse = {
+              ...stockCourse,
+              stockQuantity: roundStock(stockCourse.stockQuantity + stockDelta),
+              updatedAt: now().toISOString(),
+            };
+            await writeCourseProjection(db, updated);
+            await insertDomainEvent(db, {
+              eventId: createId(),
+              eventType: 'course.saved',
+              aggregateId: updated.id,
+              occurredAt: updated.updatedAt,
+              payload: asPayload(updated),
+              syncStatus: 'pending',
+            });
+          }
         });
+      });
+    },
+
+    async getSetting(key) {
+      const row = await db.getFirstAsync<{ value: string }>(
+        'SELECT value FROM app_settings WHERE key = ?',
+        key,
+      );
+      return row?.value ?? null;
+    },
+
+    setSetting(key, value) {
+      return enqueue(async () => {
+        await db.runAsync(
+          `INSERT INTO app_settings (key, value) VALUES (?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          key,
+          value,
+        );
       });
     },
 

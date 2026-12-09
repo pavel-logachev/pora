@@ -5,6 +5,12 @@ import { Platform } from 'react-native';
 import type { MedicationCourse } from '../../domain/medicationCourse';
 import { AddMedicationScreen, type AddMedicationScreenProps } from './AddMedicationScreen';
 
+async function pressAdd(view: { getByRole: Function; queryByRole: Function }) {
+  await fireEvent.press(view.getByRole('button', { name: 'Добавить в аптечку' }));
+  const confirm = view.queryByRole('button', { name: 'Да, в 09:00' });
+  if (confirm) await fireEvent.press(confirm);
+}
+
 jest.mock('@react-native-community/datetimepicker', () => {
   const ReactModule = require('react');
   const { View } = require('react-native');
@@ -28,7 +34,7 @@ const item = {
   isZnvlp: true,
 };
 
-const nameInput = 'Например, Телмисартан';
+const nameInput = 'Например, Микардис';
 
 async function renderForm(overrides: Partial<AddMedicationScreenProps> = {}) {
   const onSave = jest.fn().mockResolvedValue(undefined);
@@ -61,19 +67,19 @@ describe('AddMedicationScreen with the ЕСКЛП directory', () => {
     });
     expect(searchCatalog).toHaveBeenCalledWith('нуроф');
     expect(view.getByText('Подсказки ЕСКЛП')).toBeTruthy();
-    expect(view.getByText('ЖНВЛП')).toBeTruthy();
-    expect(view.getByText(/Источник: ЕСКЛП Минздрава России · 29\.07\.2026/)).toBeTruthy();
+    expect(view.queryByText('ЖНВЛП')).toBeNull();
+    expect(view.getByText(/Источник: ЕСКЛП Минздрава России, данные на 29\.07\.2026/)).toBeTruthy();
 
     await fireEvent.press(suggestion);
 
     expect(view.getByDisplayValue('Нурофен Экспресс')).toBeTruthy();
     expect(view.getByDisplayValue('200 мг')).toBeTruthy();
     expect(view.getByDisplayValue('1 капсула')).toBeTruthy();
-    expect(view.getByDisplayValue('капсул')).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Единица: капсул', selected: true })).toBeTruthy();
     expect(view.getByText('Из справочника ЕСКЛП')).toBeTruthy();
     expect(view.queryByText('Подсказки ЕСКЛП')).toBeNull();
 
-    await fireEvent.press(view.getByRole('button', { name: 'Сохранить курс' }));
+    await pressAdd(view);
 
     await waitFor(() =>
       expect(onSave).toHaveBeenCalledWith(
@@ -111,7 +117,7 @@ describe('AddMedicationScreen with the ЕСКЛП directory', () => {
     await fireEvent.changeText(view.getByPlaceholderText(nameInput), 'Нурофен мой');
 
     expect(view.queryByText('Из справочника ЕСКЛП')).toBeNull();
-    await fireEvent.press(view.getByRole('button', { name: 'Сохранить курс' }));
+    await pressAdd(view);
 
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const saved = onSave.mock.calls[0]?.[0] as Record<string, unknown>;
@@ -195,11 +201,24 @@ describe('AddMedicationScreen with the ЕСКЛП directory', () => {
 
     await fireEvent.press(view.getByRole('button', { name: 'Связь с едой: после еды' }));
     expect(view.getByDisplayValue('после еды')).toBeTruthy();
-    await fireEvent.press(view.getByRole('button', { name: 'Сохранить курс' }));
+    await pressAdd(view);
 
     await waitFor(() =>
       expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ foodRelation: 'после еды' })),
     );
+  });
+
+  it('asks to confirm the default 09:00 before adding', async () => {
+    const { view, onSave } = await renderForm();
+    await fireEvent.changeText(view.getByPlaceholderText(nameInput), 'Вручную');
+    await fireEvent.changeText(view.getByPlaceholderText('Например, 1 таблетка'), '1 таблетка');
+
+    await fireEvent.press(view.getByRole('button', { name: 'Добавить в аптечку' }));
+    expect(view.getByText('Напоминать каждый день в 09:00?')).toBeTruthy();
+    expect(onSave).not.toHaveBeenCalled();
+
+    await fireEvent.press(view.getByRole('button', { name: 'Да, в 09:00' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
   });
 
   it('shows the directory entry of a course that is being edited', async () => {

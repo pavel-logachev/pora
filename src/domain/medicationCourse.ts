@@ -1,3 +1,9 @@
+import {
+  dailySchedule,
+  isScheduledOn,
+  normalizeSchedule,
+  type CourseSchedule,
+} from './courseSchedule';
 import type { MedicationPlanItem } from './medicationDay';
 
 /** Where a medicine came from in the bundled ЕСКЛП directory. Absent when the name was typed by hand. */
@@ -29,6 +35,8 @@ export interface NewMedicationCourseInput extends MedicationCatalogReference {
   foodRelation?: string;
   startDay: string;
   endDay: string | null;
+  /** Missing in data saved before 2.0: such courses repeat every day. */
+  schedule?: CourseSchedule;
   scheduledMinutes: number[];
   stockQuantity: number | null;
   stockUnit: string | null;
@@ -50,6 +58,7 @@ export interface MedicationCourse extends MedicationCatalogReference {
   foodRelation?: string;
   startDay: string;
   endDay: string | null;
+  schedule?: CourseSchedule;
   isPaused: boolean;
   scheduledTimes: MedicationCourseTime[];
   stockQuantity: number | null;
@@ -101,17 +110,19 @@ export function normalizeCourseInput(
 ): NewMedicationCourseInput {
   const medicationName = input.medicationName.trim();
   const dose = input.dose.trim();
-  const scheduledMinutes = [...new Set(input.scheduledMinutes)].sort(
-    (left, right) => left - right,
-  );
+  const schedule = normalizeSchedule(input.schedule);
+  const scheduledMinutes =
+    schedule.kind === 'asNeeded'
+      ? []
+      : [...new Set(input.scheduledMinutes)].sort((left, right) => left - right);
 
   if (!medicationName) {
     throw new Error('Укажите название лекарства');
   }
   if (!dose) {
-    throw new Error('Укажите дозировку на один прием');
+    throw new Error('Укажите количество за один прием');
   }
-  if (scheduledMinutes.length === 0) {
+  if (scheduledMinutes.length === 0 && schedule.kind !== 'asNeeded') {
     throw new Error('Добавьте хотя бы одно время приема');
   }
   if (
@@ -156,11 +167,24 @@ export function normalizeCourseInput(
       : {}),
     startDay: input.startDay,
     endDay: input.endDay,
+    ...(schedule.kind === 'daily' ? {} : { schedule }),
     scheduledMinutes,
     stockQuantity: input.stockQuantity,
     stockUnit: nullableText(input.stockUnit),
     lowStockThreshold: input.lowStockThreshold,
   };
+}
+
+export function courseSchedule(course: Pick<MedicationCourse, 'schedule'>): CourseSchedule {
+  return course.schedule ? normalizeSchedule(course.schedule) : dailySchedule;
+}
+
+export function isCourseActiveOn(course: MedicationCourse, dayKey: string): boolean {
+  return (
+    !course.isPaused &&
+    course.startDay <= dayKey &&
+    (!course.endDay || course.endDay >= dayKey)
+  );
 }
 
 export function projectPlanFromCourses(
@@ -170,13 +194,13 @@ export function projectPlanFromCourses(
   return courses
     .filter(
       (course) =>
-        !course.isPaused &&
-        course.startDay <= dayKey &&
-        (!course.endDay || course.endDay >= dayKey),
+        isCourseActiveOn(course, dayKey) &&
+        isScheduledOn(courseSchedule(course), course.startDay, dayKey),
     )
     .flatMap((course) =>
       course.scheduledTimes.map((time) => ({
         id: time.id,
+        courseId: course.id,
         medicationName: course.medicationName,
         ...(course.strength ? { strength: course.strength } : {}),
         dose: course.dose,

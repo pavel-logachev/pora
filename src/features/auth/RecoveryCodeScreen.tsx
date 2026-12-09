@@ -2,7 +2,7 @@ import * as Clipboard from 'expo-clipboard';
 import React, { useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
-import { radius, useStyles, type Theme } from '../../ui/theme';
+import { font, radius, useStyles, type Theme } from '../../ui/theme';
 
 interface RecoveryCodeScreenProps {
   code: string;
@@ -78,6 +78,7 @@ const createStyles = (theme: Theme) => ({
   },
   wordmark: {
     color: theme.primaryInk,
+    fontFamily: font,
     fontSize: 28,
     fontWeight: '800' as const,
     letterSpacing: -1.5,
@@ -94,6 +95,7 @@ const createStyles = (theme: Theme) => ({
   badgeText: { color: theme.warning, fontSize: 12, fontWeight: '800' as const, letterSpacing: 1 },
   title: {
     color: theme.ink,
+    fontFamily: font,
     fontSize: 32,
     lineHeight: 38,
     fontWeight: '800' as const,

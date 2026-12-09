@@ -4,6 +4,12 @@ import { Platform } from 'react-native';
 
 import { AddMedicationScreen } from './AddMedicationScreen';
 
+async function pressAdd(view: { getByRole: Function; queryByRole: Function }) {
+  await fireEvent.press(view.getByRole('button', { name: 'Добавить в аптечку' }));
+  const confirm = view.queryByRole('button', { name: 'Да, в 09:00' });
+  if (confirm) await fireEvent.press(confirm);
+}
+
 jest.mock('@react-native-community/datetimepicker', () => {
   const ReactModule = require('react');
   const { View } = require('react-native');
@@ -25,6 +31,23 @@ describe('AddMedicationScreen', () => {
     });
   });
 
+  it('keeps the Android picker open across re-renders so the wheels do not reset', async () => {
+    const props = { onCancel: jest.fn(), onSave: jest.fn().mockResolvedValue(undefined) };
+    const view = await render(
+      <AddMedicationScreen now={() => new Date(2026, 6, 28, 9, 0)} {...props} />,
+    );
+    await fireEvent.press(view.getByRole('button', { name: 'Выбрать время: 09:00' }));
+    const before = view.getByTestId('native-date-time-picker').props;
+    // The app clock re-renders the screen every 30 s while the dialog is open.
+    await view.rerender(
+      <AddMedicationScreen now={() => new Date(2026, 6, 28, 9, 1)} {...props} />,
+    );
+    const after = view.getByTestId('native-date-time-picker').props;
+    expect(after.onValueChange).toBe(before.onValueChange);
+    expect(after.onDismiss).toBe(before.onDismiss);
+    expect(after.value.getTime()).toBe(before.value.getTime());
+  });
+
   it('submits times and dates selected through wheel pickers', async () => {
     const onSave = jest.fn().mockResolvedValue(undefined);
     const view = await render(
@@ -36,7 +59,7 @@ describe('AddMedicationScreen', () => {
     );
 
     await fireEvent.changeText(
-      view.getByPlaceholderText('Например, Телмисартан'),
+      view.getByPlaceholderText('Например, Микардис'),
       'Телмисартан',
     );
     await fireEvent.changeText(
@@ -106,7 +129,7 @@ describe('AddMedicationScreen', () => {
     );
 
     await fireEvent.press(
-      view.getByRole('button', { name: 'Сохранить курс' }),
+      view.getByRole('button', { name: 'Добавить в аптечку' }),
     );
 
     await waitFor(() =>

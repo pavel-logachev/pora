@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-const schemaVersion = 2;
+const schemaVersion = 3;
 
 const migrationV1 = `
 CREATE TABLE IF NOT EXISTS medications (
@@ -76,6 +76,16 @@ ALTER TABLE medications ADD COLUMN registration_number TEXT;
 ALTER TABLE medications ADD COLUMN manufacturer TEXT;
 `;
 
+// 2.0: a course can repeat on chosen weekdays, every N days, in cycles or only when needed. NULL means every day,
+// so courses saved by 1.x keep their behaviour. Local preferences (repeat reminders, onboarding) get a table.
+const migrationV3 = `
+ALTER TABLE courses ADD COLUMN schedule_json TEXT;
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL
+);
+`;
+
 export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
   // journal_mode cannot be changed inside the schema transaction on Android.
   await db.execAsync('PRAGMA journal_mode = WAL');
@@ -100,6 +110,13 @@ export async function migrateDatabase(db: SQLiteDatabase): Promise<void> {
     await db.withTransactionAsync(async () => {
       await db.execAsync(migrationV2);
       await db.execAsync('PRAGMA user_version = 2');
+    });
+  }
+
+  if (currentVersion < 3) {
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(migrationV3);
+      await db.execAsync('PRAGMA user_version = 3');
     });
   }
 }

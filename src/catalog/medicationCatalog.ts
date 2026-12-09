@@ -6,9 +6,9 @@ import type { SQLiteDatabase } from 'expo-sqlite';
  * the user can always type a name by hand.
  */
 export const MEDICATION_CATALOG_SOURCE = 'esklp';
-export const MEDICATION_CATALOG_VERSION = 'esklp-2026-07-29-schema-21.5';
-export const MEDICATION_CATALOG_RECORD_COUNT = 23_001;
-export const MEDICATION_CATALOG_DATABASE_NAME = 'pora-catalog-2026-07-29-0e9f5837.db';
+export const MEDICATION_CATALOG_VERSION = 'esklp-2026-12-09-schema-21.5';
+export const MEDICATION_CATALOG_RECORD_COUNT = 23_366;
+export const MEDICATION_CATALOG_DATABASE_NAME = 'pora-catalog-2026-12-09-e6b726e3.db';
 
 export const DEFAULT_SEARCH_LIMIT = 20;
 const MINIMUM_QUERY_LENGTH = 2;
@@ -216,10 +216,10 @@ export async function searchMedicationCatalog(
 
 const CATALOG_DATE = /^esklp-(\d{4})-(\d{2})-(\d{2})-/;
 
-/** "ЕСКЛП Минздрава России · 29.07.2026" for the line under the suggestions. */
+/** "ЕСКЛП Минздрава России, данные на 29.07.2026" for the line under the suggestions. */
 export function catalogSourceLabel(catalogVersion: string): string {
   const match = CATALOG_DATE.exec(catalogVersion);
-  const date = match ? ` · ${match[3]}.${match[2]}.${match[1]}` : '';
+  const date = match ? `, данные на ${match[3]}.${match[2]}.${match[1]}` : '';
   return `ЕСКЛП Минздрава России${date}`;
 }
 

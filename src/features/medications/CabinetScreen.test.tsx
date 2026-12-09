@@ -38,19 +38,39 @@ describe('CabinetScreen', () => {
       />,
     );
 
-    expect(view.getByText('Мало: 4 таблеток')).toBeTruthy();
+    expect(view.getByText('4 таблетки')).toBeTruthy();
+    expect(view.getByText('Пора купить. Хватит на 4 дня')).toBeTruthy();
+    expect(view.getByText('Каждый день в 09:00')).toBeTruthy();
     await fireEvent.press(
-      view.getByRole('button', { name: 'Приостановить курс Телмисартан' }),
+      view.getByRole('button', { name: 'Действия с курсом Телмисартан' }),
     );
+    await fireEvent.press(view.getByRole('button', { name: 'Поставить на паузу' }));
+    await fireEvent.press(view.getByRole('button', { name: 'Телмисартан 40 мг' }));
     await fireEvent.press(
-      view.getByRole('button', { name: 'Изменить курс Телмисартан' }),
-    );
-    await fireEvent.press(
-      view.getByRole('button', { name: 'Уменьшить остаток Телмисартан' }),
+      view.getByRole('button', { name: 'Уменьшить остаток Телмисартан на 1' }),
     );
 
     expect(onTogglePause).toHaveBeenCalledWith(course);
     expect(onEdit).toHaveBeenCalledWith(course);
     expect(onChangeStock).toHaveBeenCalledWith(course, 3);
+  });
+
+  it('supports one-tap refill presets for a new pack', async () => {
+    const onChangeStock = jest.fn();
+    const view = await render(
+      <CabinetScreen
+        courses={[course]}
+        onAdd={jest.fn()}
+        onChangeStock={onChangeStock}
+        onDelete={jest.fn()}
+        onEdit={jest.fn()}
+        onTogglePause={jest.fn()}
+      />,
+    );
+
+    await fireEvent.press(view.getByRole('button', { name: 'Пополнить остаток Телмисартан' }));
+    await fireEvent.press(view.getByRole('button', { name: 'Добавить 30' }));
+
+    expect(onChangeStock).toHaveBeenCalledWith(course, 34);
   });
 });

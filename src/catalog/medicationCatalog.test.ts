@@ -62,7 +62,7 @@ describe('catalog query normalization', () => {
 
   it('labels the source with the catalog date', () => {
     expect(catalogSourceLabel(MEDICATION_CATALOG_VERSION)).toBe(
-      'ЕСКЛП Минздрава России · 29.07.2026',
+      'ЕСКЛП Минздрава России, данные на\u00a009.12.2026',
     );
     expect(catalogSourceLabel('custom')).toBe('ЕСКЛП Минздрава России');
   });

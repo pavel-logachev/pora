@@ -78,6 +78,7 @@ describe('medication course', () => {
     expect(projectPlanFromCourses(courses, '2026-07-28')).toEqual([
       {
         id: 'time-0900',
+        courseId: 'course-active',
         medicationName: 'Телмисартан',
         strength: '40 мг',
         dose: '1 таблетка',

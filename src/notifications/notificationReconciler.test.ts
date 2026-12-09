@@ -1,4 +1,5 @@
 import type { MedicationCourse } from '../domain/medicationCourse';
+import { buildNotificationPlan, notificationJobSignature } from './notificationPlan';
 import {
   reconcileMedicationNotifications,
   type NotificationSchedulerAdapter,
@@ -46,6 +47,35 @@ describe('notification reconciliation', () => {
 
     expect(cancelled).toEqual(['old-pora']);
     expect(scheduled).toEqual(['pora:course-1:time-9:daily']);
+    expect(count).toBe(1);
+  });
+
+  it('skips cancelling and rescheduling unchanged notifications', async () => {
+    const now = new Date(2026, 6, 28, 12, 0, 0);
+    const [existingJob] = buildNotificationPlan([activeCourse], now);
+    const cancelled: string[] = [];
+    const scheduled: string[] = [];
+    const adapter: NotificationSchedulerAdapter = {
+      getScheduled: async () => [
+        {
+          identifier: existingJob.id,
+          source: 'pora-medication-reminder',
+          signature: notificationJobSignature(existingJob),
+        },
+        { identifier: 'stale-repeat', source: 'pora-medication-reminder', signature: 'old' },
+      ],
+      cancel: async (identifier) => {
+        cancelled.push(identifier);
+      },
+      schedule: async (job) => {
+        scheduled.push(job.id);
+      },
+    };
+
+    const count = await reconcileMedicationNotifications(adapter, [activeCourse], now);
+
+    expect(cancelled).toEqual(['stale-repeat']);
+    expect(scheduled).toEqual([]);
     expect(count).toBe(1);
   });
 });

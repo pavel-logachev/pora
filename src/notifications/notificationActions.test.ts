@@ -35,7 +35,7 @@ describe('notification actions', () => {
     );
 
     expect(first?.event).toMatchObject({
-      id: 'notification:pora:course-1:time-9:daily:PORA_TAKEN',
+      id: 'notification:pora:course-1:time-9:daily:2026-07-28:PORA_TAKEN',
       type: 'taken',
       doseId: 'time-9',
       dayKey: '2026-07-28',

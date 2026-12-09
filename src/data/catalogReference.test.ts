@@ -79,7 +79,7 @@ describe('database migrations', () => {
 
     await migrateDatabase(database);
 
-    expect(userVersion(native)).toBe(2);
+    expect(userVersion(native)).toBe(3);
     const columns = (native.prepare('PRAGMA table_info(medications)').all() as { name: string }[]).map(
       ({ name }) => name,
     );
@@ -125,7 +125,7 @@ describe('database migrations', () => {
 
     await migrateDatabase(database);
 
-    expect(userVersion(native)).toBe(2);
+    expect(userVersion(native)).toBe(3);
     const courses = await createSqliteAppRepository(database).listCourses();
     expect(courses).toHaveLength(1);
     expect(courses[0]).toMatchObject({ id: 'c1', medicationName: 'Телмисартан', strength: '40 мг' });
@@ -140,7 +140,7 @@ describe('database migrations', () => {
     await migrateDatabase(database);
     await migrateDatabase(database);
 
-    expect(userVersion(native)).toBe(2);
+    expect(userVersion(native)).toBe(3);
     native.close();
   });
 

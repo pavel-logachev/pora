@@ -31,7 +31,10 @@ export interface AppRepository {
   deleteCourse(courseId: string): Promise<void>;
   listCourses(): Promise<MedicationCourse[]>;
   loadMedicationEvents(): Promise<MedicationEvent[]>;
+  /** Records an intake action. A taken dose lowers the stock by the dose amount; undo restores it. */
   appendMedicationEvent(event: MedicationEvent): Promise<void>;
+  getSetting(key: string): Promise<string | null>;
+  setSetting(key: string, value: string): Promise<void>;
   listPendingSyncEvents(limit?: number): Promise<SyncEventRecord[]>;
   markSyncEventsSynced(eventIds: string[], serverSequence: number): Promise<void>;
   applyRemoteEvents(events: RemoteSyncEvent[]): Promise<void>;

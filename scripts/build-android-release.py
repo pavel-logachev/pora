@@ -2,6 +2,7 @@
 
     python scripts/build-android-release.py            # all ABIs, signed with the release key
     python scripts/build-android-release.py --abis x86_64   # quicker build for an emulator
+    python scripts/build-android-release.py --edition rustore   # offline edition: no account, no network
 
 The signing key never lives in the repository. It is read from a directory outside it:
 `PORA_SIGNING_DIR` (default: `../pora-signing`) must contain `pora-release.jks` and `keystore.properties`
@@ -78,6 +79,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--abis", default="armeabi-v7a,arm64-v8a,x86,x86_64")
     parser.add_argument("--skip-prebuild", action="store_true")
+    parser.add_argument(
+        "--edition",
+        choices=["full", "rustore"],
+        default="full",
+        help="rustore builds without the account and sync (EXPO_PUBLIC_PORA_SYNC=off)",
+    )
     args = parser.parse_args()
 
     signing_dir = Path(os.environ.get("PORA_SIGNING_DIR", ROOT.parent / "pora-signing")).resolve()
@@ -87,6 +94,8 @@ def main() -> None:
 
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path(os.environ["LOCALAPPDATA"]) / "Android" / "Sdk")
     env = {**os.environ, "ANDROID_HOME": str(sdk)}
+    if args.edition == "rustore":
+        env["EXPO_PUBLIC_PORA_SYNC"] = "off"
 
     version = json.loads((ROOT / "app.json").read_text(encoding="utf-8"))["expo"]["version"]
     package_version = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
@@ -103,14 +112,15 @@ def main() -> None:
 
     built = ANDROID / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
     DIST.mkdir(exist_ok=True)
-    target = DIST / f"Pora-{version}-android.apk"
+    suffix = "android" if args.edition == "full" else args.edition
+    target = DIST / f"Pora-{version}-{suffix}.apk"
     shutil.copyfile(built, target)
 
     apksigner = find_apksigner(sdk)
     run([str(apksigner), "verify", "--verbose", "--print-certs", str(target)], env=env)
 
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
-    (DIST / f"Pora-{version}-android.sha256").write_text(f"{digest} *{target.name}\n", encoding="utf-8")
+    (DIST / f"Pora-{version}-{suffix}.sha256").write_text(f"{digest} *{target.name}\n", encoding="utf-8")
     print(f"\n{target}  {target.stat().st_size} bytes\nsha256 {digest}")
 
 

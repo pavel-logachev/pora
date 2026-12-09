@@ -1,113 +1,165 @@
-import { useMemo } from 'react';
-import { StyleSheet, useColorScheme } from 'react-native';
+import React, { createContext, useContext, useEffect, useMemo } from 'react';
+import { Appearance, Platform, StyleSheet, useColorScheme } from 'react-native';
+
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export function parseThemePreference(value: string | null | undefined): ThemePreference {
+  if (value === 'light' || value === 'dark' || value === 'system') return value;
+  return 'system';
+}
+
+const ThemePreferenceContext = createContext<ThemePreference>('system');
+
+export function ThemeProvider({
+  preference,
+  children,
+}: {
+  preference: ThemePreference;
+  children: React.ReactNode;
+}) {
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    if (typeof Appearance.setColorScheme === 'function') {
+      try {
+        Appearance.setColorScheme(preference === 'system' ? 'unspecified' : preference);
+      } catch {
+        // Ignore on platforms/environments where native appearance override is unavailable.
+      }
+    }
+  }, [preference]);
+
+  return React.createElement(ThemePreferenceContext.Provider, { value: preference }, children);
+}
 
 /**
- * One palette for the whole app, in a light and a dark variant that follow the system setting. The light theme
- * is warm paper with a deep green accent; the dark theme is a near-black green with a luminous mint accent.
- * Screens never hard-code colours: they take them from useTheme() so both variants stay in step.
+ * Swiss Precision Instrument palette: neutral architectural monochrome base (warm limestone in light mode,
+ * true OLED obsidian in dark mode) with surgical semantic signal colors (emerald, amber, vermilion) used
+ * strictly for status and meaning rather than decorative chrome.
  */
 export interface Theme {
   scheme: 'light' | 'dark';
   /** App background. */
   bg: string;
-  /** Cards and sheets. */
+  /** Elevated cards and sheets. */
   surface: string;
-  /** Inputs and quiet fills inside a card. */
+  /** Quiet recessed fills and inputs inside a card. */
   surfaceAlt: string;
   ink: string;
   muted: string;
   line: string;
-  /** Main accent: buttons, active tab, the next-dose card. */
+  /** Primary high-contrast CTA & active control surface. */
   primary: string;
   /** Text and icons placed on `primary`. */
   onPrimary: string;
-  /** Tinted background for accent chips and icon tiles. */
+  /** Quiet architectural neutral pill / chip fill. */
   primarySoft: string;
-  /** Accent text on a neutral surface. */
+  /** High-contrast ink on neutral surfaces. */
   primaryInk: string;
-  /** The next-dose hero card. */
+  /** The active next-dose hero card. */
   hero: string;
+  /** Crisp border around the hero card (hairline in dark mode). */
+  heroBorder: string;
   onHero: string;
   onHeroMuted: string;
   heroLine: string;
+  /** Secondary matte button fill inside the hero card. */
+  heroSurface: string;
+  amber: string;
   success: string;
   successSoft: string;
   warning: string;
   warningSoft: string;
   danger: string;
   dangerSoft: string;
-  /** Bottom navigation. */
+  /** Docked bottom navigation bar background. */
   floating: string;
-  /** Toasts: a contrasting bar with its own text and accent colours. */
+  /** Toasts: high-contrast inverse bar. */
   inverse: string;
   onInverse: string;
   inverseAccent: string;
   shadow: string;
   placeholder: string;
+  /** Border of text fields and emphasized dividers. */
+  inputLine: string;
 }
 
 export const lightTheme: Theme = {
   scheme: 'light',
-  bg: '#F5F2EA',
+  bg: '#F6F5F1',
   surface: '#FFFFFF',
-  surfaceAlt: '#F0EDE4',
-  ink: '#15201C',
-  muted: '#5C6A64',
-  line: '#E2DDCF',
-  primary: '#0F6B58',
+  surfaceAlt: '#ECEAE3',
+  ink: '#111316',
+  muted: '#666D78',
+  line: '#E4E2DA',
+  primary: '#111316',
   onPrimary: '#FFFFFF',
-  primarySoft: '#DCEEE8',
-  primaryInk: '#0B5444',
-  hero: '#0E3B31',
-  onHero: '#F4FBF8',
-  onHeroMuted: 'rgba(244,251,248,0.72)',
-  heroLine: 'rgba(244,251,248,0.16)',
-  success: '#1B7B4D',
-  successSoft: '#DDF1E4',
-  warning: '#9A5B0B',
-  warningSoft: '#FBEACB',
-  danger: '#B93F32',
-  dangerSoft: '#F8E0DB',
+  primarySoft: '#EAE8E1',
+  primaryInk: '#111316',
+  hero: '#111316',
+  heroBorder: '#111316',
+  onHero: '#FFFFFF',
+  onHeroMuted: 'rgba(255, 255, 255, 0.66)',
+  heroLine: 'rgba(255, 255, 255, 0.14)',
+  heroSurface: 'rgba(255, 255, 255, 0.10)',
+  amber: '#E59400',
+  success: '#0E9F6E',
+  successSoft: '#E3F5EE',
+  warning: '#B96B00',
+  warningSoft: '#FDF2DC',
+  danger: '#DC3A26',
+  dangerSoft: '#FCEAE7',
   floating: '#FFFFFF',
-  inverse: '#15201C',
-  onInverse: '#F5F2EA',
-  inverseAccent: '#7EE3C6',
-  shadow: 'rgba(21, 32, 28, 0.14)',
-  placeholder: '#8B968F',
+  inverse: '#111316',
+  onInverse: '#F6F5F1',
+  inverseAccent: '#2DD4A8',
+  shadow: 'rgba(17, 19, 22, 0.08)',
+  placeholder: '#9096A0',
+  inputLine: '#CFCCC2',
 };
 
 export const darkTheme: Theme = {
   scheme: 'dark',
-  bg: '#0C1311',
-  surface: '#151F1C',
-  surfaceAlt: '#1C2824',
-  ink: '#E8F0EC',
-  muted: '#92A39C',
-  line: '#26352F',
-  primary: '#4FD1AE',
-  onPrimary: '#05211A',
-  primarySoft: '#173A32',
-  primaryInk: '#7EE3C6',
-  hero: '#12332B',
-  onHero: '#F1FBF7',
-  onHeroMuted: 'rgba(241,251,247,0.70)',
-  heroLine: 'rgba(241,251,247,0.14)',
-  success: '#6FD79B',
-  successSoft: '#17362A',
-  warning: '#F0B957',
-  warningSoft: '#3A2D12',
-  danger: '#FF8D7C',
-  dangerSoft: '#3F1F1B',
-  floating: '#1B2824',
-  inverse: '#E8F0EC',
-  onInverse: '#0C1311',
-  inverseAccent: '#0B5444',
+  bg: '#08090C',
+  surface: '#12141A',
+  surfaceAlt: '#1B1E26',
+  ink: '#F5F6F8',
+  muted: '#8A909E',
+  line: 'rgba(255, 255, 255, 0.08)',
+  primary: '#F5F6F8',
+  onPrimary: '#08090C',
+  primarySoft: '#1D2029',
+  primaryInk: '#F5F6F8',
+  hero: '#12141A',
+  heroBorder: 'rgba(255, 255, 255, 0.11)',
+  onHero: '#F5F6F8',
+  onHeroMuted: '#8E95A3',
+  heroLine: 'rgba(255, 255, 255, 0.10)',
+  heroSurface: '#1B1E26',
+  amber: '#F5A524',
+  success: '#2DD4A8',
+  successSoft: 'rgba(45, 212, 168, 0.14)',
+  warning: '#F5A524',
+  warningSoft: 'rgba(245, 165, 36, 0.14)',
+  danger: '#FF5A36',
+  dangerSoft: 'rgba(255, 90, 54, 0.14)',
+  floating: '#0D0F13',
+  inverse: '#F5F6F8',
+  onInverse: '#08090C',
+  inverseAccent: '#0E9F6E',
   shadow: 'rgba(0, 0, 0, 0.5)',
-  placeholder: '#6E7F78',
+  placeholder: '#646B78',
+  inputLine: 'rgba(255, 255, 255, 0.16)',
 };
 
+export function useThemePreference(): ThemePreference {
+  return useContext(ThemePreferenceContext);
+}
+
 export function useTheme(): Theme {
-  return useColorScheme() === 'dark' ? darkTheme : lightTheme;
+  const preference = useContext(ThemePreferenceContext);
+  const systemScheme = useColorScheme();
+  const resolved = preference === 'system' ? systemScheme : preference;
+  return resolved === 'dark' ? darkTheme : lightTheme;
 }
 
 /** Builds a StyleSheet once per theme: `const styles = useStyles(createStyles)`. */
@@ -120,16 +172,22 @@ export function useStyles<T extends StyleSheet.NamedStyles<T>>(
   return useMemo(() => StyleSheet.create(create(theme)), [theme]);
 }
 
+/**
+ * Onest: a Russian-made grotesque with a calm Cyrillic, bundled with the app (SIL OFL). Android resolves the weight
+ * from `fontWeight` through the XML font family generated by the expo-font plugin.
+ */
+export const font = 'Onest';
+
 export const radius = { sm: 12, md: 16, lg: 22, xl: 30 } as const;
 
 /** Type scale. Nothing smaller than 12 is used for text a person has to read. */
 export const type = {
-  caption: { fontSize: 12, lineHeight: 16 },
-  small: { fontSize: 13, lineHeight: 18 },
-  body: { fontSize: 15, lineHeight: 21 },
-  bodyStrong: { fontSize: 15, lineHeight: 21, fontWeight: '700' as const },
-  title: { fontSize: 20, lineHeight: 26, fontWeight: '800' as const },
-  display: { fontSize: 32, lineHeight: 36, fontWeight: '800' as const },
+  caption: { fontFamily: font, fontSize: 12, lineHeight: 16 },
+  small: { fontFamily: font, fontSize: 13, lineHeight: 18 },
+  body: { fontFamily: font, fontSize: 15, lineHeight: 21 },
+  bodyStrong: { fontFamily: font, fontSize: 15, lineHeight: 21, fontWeight: '700' as const },
+  title: { fontFamily: font, fontSize: 20, lineHeight: 26, fontWeight: '800' as const },
+  display: { fontFamily: font, fontSize: 32, lineHeight: 36, fontWeight: '800' as const },
 };
 
 export const minTouchTarget = 48;

@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import type { AuthUser } from '../../sync/apiClient';
 import { PoraIcon } from '../../ui/PoraIcon';
-import { radius, useStyles, useTheme, type Theme } from '../../ui/theme';
+import { font, radius, useStyles, useTheme, type Theme } from '../../ui/theme';
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
 
@@ -201,6 +201,7 @@ const createStyles = (theme: Theme) => ({
   section: { marginTop: 26 },
   sectionTitle: {
     color: theme.muted,
+    fontFamily: font,
     fontSize: 12,
     lineHeight: 16,
     fontWeight: '800' as const,

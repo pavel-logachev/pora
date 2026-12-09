@@ -69,14 +69,15 @@ describe('projectMedicationDay', () => {
         id: 'event-postpone-telmisartan',
         type: 'postponed',
         doseId: 'telmisartan-0900',
-        recordedAt: '2026-07-28T09:02:00.000Z',
+        recordedAt: new Date(2026, 6, 28, 9, 2, 0).toISOString(),
         minutes: 10,
       },
     ]);
 
+    // Counted from the moment «+10 мин» was pressed: 09:02 + 10.
     expect(day.doses[1]).toMatchObject({
       scheduledMinutes: 9 * 60,
-      displayMinutes: 9 * 60 + 10,
+      displayMinutes: 9 * 60 + 12,
       status: 'postponed',
     });
     expect(day.nextDose?.id).toBe('telmisartan-0900');
