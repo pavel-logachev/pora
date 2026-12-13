@@ -2,7 +2,7 @@
   "expo": {
     "name": "Пора",
     "slug": "pora-medication-reminder",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "scheme": "pora",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -12,7 +12,7 @@
       "bundleIdentifier": "net.logachev.pora"
     },
     "android": {
-      "versionCode": 7,
+      "versionCode": 8,
       "adaptiveIcon": {
         "backgroundColor": "#0B0D11",
         "foregroundImage": "./assets/android-icon-foreground.png",
