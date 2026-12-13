@@ -42,6 +42,7 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      "./plugins/withNoAndroidBackup",
       "expo-sqlite",
       [
         "expo-secure-store",
