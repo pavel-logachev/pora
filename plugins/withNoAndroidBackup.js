@@ -31,14 +31,19 @@ const DATA_EXTRACTION_RULES_XML = `<?xml version="1.0" encoding="utf-8"?>
 </data-extraction-rules>
 `;
 
-module.exports = function withNoAndroidBackup(config) {
+function applyNoBackupToManifest(manifest) {
+  const app = manifest?.application?.[0];
+  if (app && app.$) {
+    app.$['android:allowBackup'] = 'false';
+    app.$['android:fullBackupContent'] = '@xml/backup_rules';
+    app.$['android:dataExtractionRules'] = '@xml/data_extraction_rules';
+  }
+  return manifest;
+}
+
+function withNoAndroidBackup(config) {
   config = withAndroidManifest(config, (cfg) => {
-    const app = cfg.modResults.manifest.application?.[0];
-    if (app && app.$) {
-      app.$['android:allowBackup'] = 'false';
-      app.$['android:fullBackupContent'] = '@xml/backup_rules';
-      app.$['android:dataExtractionRules'] = '@xml/data_extraction_rules';
-    }
+    applyNoBackupToManifest(cfg.modResults.manifest);
     return cfg;
   });
 
@@ -54,4 +59,10 @@ module.exports = function withNoAndroidBackup(config) {
   ]);
 
   return config;
-};
+}
+
+withNoAndroidBackup.BACKUP_RULES_XML = BACKUP_RULES_XML;
+withNoAndroidBackup.DATA_EXTRACTION_RULES_XML = DATA_EXTRACTION_RULES_XML;
+withNoAndroidBackup.applyNoBackupToManifest = applyNoBackupToManifest;
+
+module.exports = withNoAndroidBackup;
