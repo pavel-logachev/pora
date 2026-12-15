@@ -2,9 +2,9 @@
 
 # Пора
 
-Кейс на сайте: <https://logachev.net/projects/#case-pora>
+Кейс на сайте: <https://logachev.net/projects/#case-pora> · Скачать в [RuStore](https://www.rustore.ru/catalog/app/net.logachev.pora)
 
-[![Последний релиз](https://img.shields.io/github/v/release/pavel-logachev/pora?style=flat-square&labelColor=0b0f14&label=%D1%80%D0%B5%D0%BB%D0%B8%D0%B7&color=2dd4a8)](https://github.com/pavel-logachev/pora/releases/latest) [![Проверки в CI](https://img.shields.io/github/actions/workflow/status/pavel-logachev/pora/ci.yml?branch=main&style=flat-square&labelColor=0b0f14&label=CI)](https://github.com/pavel-logachev/pora/actions) [![Лицензия](https://img.shields.io/github/license/pavel-logachev/pora?style=flat-square&labelColor=0b0f14&label=%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F&color=7f99ad)](<LICENSE>)
+[![RuStore](https://img.shields.io/badge/RuStore-%D0%BE%D0%BF%D1%83%D0%B1%D0%BB%D0%B8%D0%BA%D0%BE%D0%B2%D0%B0%D0%BD%D0%BE-0077FF?style=flat-square&labelColor=0b0f14)](https://www.rustore.ru/catalog/app/net.logachev.pora) [![Последний релиз](https://img.shields.io/github/v/release/pavel-logachev/pora?style=flat-square&labelColor=0b0f14&label=%D1%80%D0%B5%D0%BB%D0%B8%D0%B7&color=2dd4a8)](https://github.com/pavel-logachev/pora/releases/latest) [![Проверки в CI](https://img.shields.io/github/actions/workflow/status/pavel-logachev/pora/ci.yml?branch=main&style=flat-square&labelColor=0b0f14&label=CI)](https://github.com/pavel-logachev/pora/actions) [![Лицензия](https://img.shields.io/github/license/pavel-logachev/pora?style=flat-square&labelColor=0b0f14&label=%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F&color=7f99ad)](<LICENSE>)
 
 **Напоминания о приеме лекарств, контроль остатков и история для врача – на Android, без аккаунта, рекламы и интернета.**
 
@@ -30,7 +30,7 @@
 
 Релиз **2.0.1** (`versionCode 8`). Минимальная версия – **Android 7.0 / API 24**.
 
-- **RuStore** (версия `2.0.0` на модерации, пакет `2.0.1` готов к обновлению – см. [материалы для RuStore](<docs/release/RUSTORE_LISTING_2.0.0.md>)).
+- **RuStore** – официально опубликовано в магазине: [скачать «Пора – прием лекарств»](https://www.rustore.ru/catalog/app/net.logachev.pora).
 - **Прямой APK** – из [GitHub Releases](https://github.com/pavel-logachev/pora/releases/latest) (`Pora-2.0.1-rustore.apk` + `.sha256`).
 
 После установки откройте «Настройки -> Надежность напоминаний», проверьте три пункта (уведомления, точные будильники, ограничения батареи) и нажмите «Проверить через 5 секунд».
