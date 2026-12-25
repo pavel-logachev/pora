@@ -106,7 +106,7 @@ python scripts/build-android-release.py --edition rustore
 
 ## Нужно похожее решение?
 
-Проект сделал [Павел Логачев](https://github.com/pavel-logachev). Код пишут ИИ-агенты под моим руководством, я разбираю задачу, проверяю и запускаю. Если нужно похожее приложение для Android под вашу задачу, сделаю. Напишите [на почту](mailto:pavel@logachev.net) или [в Telegram](https://t.me/pavel_logachev), разбор на 20–30 минут бесплатный. Другие проекты и цены на [logachev.net](https://logachev.net/).
+Проект сделал [Павел Логачев](https://github.com/pavel-logachev). Код пишут ИИ-агенты под моим руководством, я разбираю задачу, проверяю и запускаю. Если нужно похожее приложение для Android под вашу задачу, сделаю. Напишите [на почту](mailto:pavel@logachev.net) или [в Telegram](https://t.me/pavel_logachev). Другие проекты и цены на [logachev.net](https://logachev.net/).
 
 ## Лицензия
 
