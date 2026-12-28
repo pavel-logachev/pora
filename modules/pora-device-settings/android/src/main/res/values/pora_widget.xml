@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The palette of src/ui/theme.ts. The night twin is in values-night: the launcher picks one by the system theme. -->
+<resources>
+  <string name="pora_widget_label">Ближайший прием</string>
+  <string name="pora_widget_description">Что и когда принять. «Принял» – в одно касание, без открытия приложения</string>
+
+  <color name="pora_widget_surface">#FFFFFF</color>
+  <color name="pora_widget_line">#E4E2DA</color>
+  <color name="pora_widget_ink">#111316</color>
+  <color name="pora_widget_muted">#666D78</color>
+  <color name="pora_widget_primary">#111316</color>
+  <color name="pora_widget_on_primary">#FFFFFF</color>
+  <color name="pora_widget_quiet">#EAE8E1</color>
+  <color name="pora_widget_ripple">#33888E99</color>
+  <color name="pora_widget_due">#E59400</color>
+  <color name="pora_widget_overdue">#DC3A26</color>
+  <color name="pora_widget_ahead">#9096A0</color>
+  <color name="pora_widget_done">#0E9F6E</color>
+
+  <dimen name="pora_widget_radius">22dp</dimen>
+  <dimen name="pora_widget_padding">14dp</dimen>
+  <dimen name="pora_widget_padding_small">10dp</dimen>
+
+  <style name="PoraWidgetButton">
+    <item name="android:ellipsize">end</item>
+    <item name="android:gravity">center</item>
+    <item name="android:maxLines">1</item>
+    <item name="android:minWidth">0dp</item>
+    <item name="android:paddingLeft">6dp</item>
+    <item name="android:paddingRight">6dp</item>
+    <item name="android:stateListAnimator">@null</item>
+    <item name="android:textAllCaps">false</item>
+    <item name="android:textSize">16sp</item>
+    <item name="android:textStyle">bold</item>
+  </style>
+</resources>

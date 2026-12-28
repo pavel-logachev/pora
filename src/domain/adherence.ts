@@ -4,7 +4,7 @@ import {
   projectPlanFromCourses,
   type MedicationCourse,
 } from './medicationCourse';
-import { toLocalDayKey } from './localDay';
+import { shiftDay } from './localDay';
 import {
   asNeededDoseId,
   projectMedicationDay,
@@ -53,13 +53,6 @@ export function summarizeDay(
     skipped: day.skippedCount,
     mark,
   };
-}
-
-export function shiftDay(dayKey: string, days: number): string {
-  const [year, month, day] = dayKey.split('-').map(Number);
-  const date = new Date(year, month - 1, day, 12);
-  date.setDate(date.getDate() + days);
-  return toLocalDayKey(date);
 }
 
 export interface AdherenceSummary {

@@ -34,6 +34,29 @@ describe('SettingsScreen', () => {
     expect(onConfigureNotifications).toHaveBeenCalledTimes(1);
   });
 
+  it('offers the widget only where the phone can add one', async () => {
+    const onAddWidget = jest.fn();
+    const screen = (addWidget?: () => void) => (
+      <SettingsScreen
+        accountEmail={null}
+        notificationStatus="granted"
+        onAddWidget={addWidget}
+        onBack={jest.fn()}
+        onConfigureNotifications={jest.fn()}
+        onExport={jest.fn()}
+        onOpenPrivacy={jest.fn()}
+      />
+    );
+    const view = await render(screen());
+    expect(view.queryByText('Виджет на главном экране')).toBeNull();
+
+    await view.rerender(screen(onAddWidget));
+    await fireEvent.press(
+      view.getByRole('button', { name: 'Добавить виджет на главный экран' }),
+    );
+    expect(onAddWidget).toHaveBeenCalledTimes(1);
+  });
+
   it('lets the user switch theme between system, light and dark', async () => {
     const onChangeThemePreference = jest.fn();
     const view = await render(

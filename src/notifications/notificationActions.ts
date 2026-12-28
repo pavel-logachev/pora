@@ -1,14 +1,16 @@
-import type { MedicationEvent } from '../domain/medicationDay';
-import { toLocalDayKey } from '../domain/localDay';
+import type { MedicationEvent, UndoneMedicationEvent } from '../domain/medicationDay';
 import {
   notificationActionPostponed,
   notificationActionSkipped,
   notificationActionTaken,
 } from './notificationConstants';
-import type { MedicationNotificationData } from './notificationService';
-import { snoozeNotificationId } from './notificationPlan';
+import {
+  reminderDayKey,
+  snoozeNotificationId,
+  type MedicationNotificationData,
+} from './notificationPlan';
 
-interface NotificationResponseLike {
+export interface NotificationResponseLike {
   actionIdentifier: string;
   notification: {
     date: number;
@@ -25,7 +27,8 @@ interface NotificationResponseLike {
 
 export interface MedicationNotificationAction {
   notificationIdentifier: string;
-  event: MedicationEvent;
+  courseId: string;
+  event: Exclude<MedicationEvent, UndoneMedicationEvent> & { dayKey: string };
   snooze?: {
     identifier: string;
     data: MedicationNotificationData;
@@ -77,15 +80,16 @@ export function notificationResponseToAction(
   if (!data) return null;
 
   const deliveredAt = new Date(response.notification.date);
-  const dayKey =
-    data.scheduledDayKey ??
-    (Number.isNaN(deliveredAt.getTime())
-      ? toLocalDayKey(now)
-      : toLocalDayKey(deliveredAt));
+  const delivered = !Number.isNaN(deliveredAt.getTime());
+  const dayKey = reminderDayKey(data, delivered ? deliveredAt : now);
   const base = {
-    // Daily reminders reuse one identifier every day, so the day is part of the event id: otherwise
-    // tomorrow's «Принял» would collide with today's record and be dropped.
-    id: `notification:${request.identifier}:${dayKey}:${actionIdentifier}`,
+    // Reminders reuse identifiers: a daily one every day, a snooze every time it is postponed again. The
+    // delivery time tells them apart, otherwise the second «Отложить» or a «Принял» after an undo would
+    // collide with the earlier record and be dropped. The same press delivered twice keeps the same id.
+    // The sync server takes ids up to 128 characters, so the long request identifier stays out of it.
+    id: `notification:${data.doseId}:${dayKey}:${
+      delivered ? deliveredAt.getTime() : request.identifier
+    }:${actionIdentifier}`,
     doseId: data.doseId,
     dayKey,
     recordedAt: now.toISOString(),
@@ -94,12 +98,14 @@ export function notificationResponseToAction(
   if (actionIdentifier === notificationActionTaken) {
     return {
       notificationIdentifier: request.identifier,
+      courseId: data.courseId,
       event: { ...base, type: 'taken' },
     };
   }
   if (actionIdentifier === notificationActionSkipped) {
     return {
       notificationIdentifier: request.identifier,
+      courseId: data.courseId,
       event: { ...base, type: 'skipped' },
     };
   }
@@ -107,6 +113,7 @@ export function notificationResponseToAction(
   const date = new Date(now.getTime() + 10 * 60 * 1000);
   return {
     notificationIdentifier: request.identifier,
+    courseId: data.courseId,
     event: {
       ...base,
       type: 'postponed',
@@ -114,7 +121,8 @@ export function notificationResponseToAction(
     },
     snooze: {
       identifier: snoozeNotificationId(data.courseId, data.doseId, dayKey),
-      data,
+      // A daily reminder names no day, and the snooze may be shown after midnight.
+      data: { ...data, scheduledDayKey: dayKey },
       title: `Вы просили напомнить: ${(request.content.title ?? '').replace(/^(Пора|Не забудьте|Отложенный прием|Вы просили напомнить): /, '') || 'лекарство'}`,
       body: (request.content.body ?? 'Лекарство из вашего расписания').replace(/\. Еще не отмечено$/, '')
         .replace(/^Прием в (\d{2}:\d{2})/, 'План: $1'),

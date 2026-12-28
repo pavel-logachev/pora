@@ -4,19 +4,23 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import {
   asNeededForDay,
   lowStockCourses,
-  shiftDay,
   summarizeDay,
   type DayMark,
 } from '../../domain/adherence';
 import { projectPlanFromCourses, type MedicationCourse } from '../../domain/medicationCourse';
 import {
   asNeededDoseId,
+  dosePhase,
+  doseWindowMinutes,
+  nearestDose,
+  postponedUntil,
   projectMedicationDay,
+  undoneEventIds,
   type MedicationDoseProjection,
   type MedicationEvent,
   type MedicationPlanItem,
 } from '../../domain/medicationDay';
-import { toLocalDayKey } from '../../domain/localDay';
+import { shiftDay, toLocalDayKey } from '../../domain/localDay';
 import { formatDays, formatQuantity, pluralForm } from '../../domain/stock';
 import { ActionSheet, type SheetAction } from '../../ui/ActionSheet';
 import { PoraIcon } from '../../ui/PoraIcon';
@@ -30,13 +34,19 @@ export interface TodayScreenProps {
   initialEvents?: MedicationEvent[];
   createEventId?: () => string;
   now?: () => Date;
-  onEvent?: (event: MedicationEvent) => void | Promise<void>;
+  /** Rejects when the event could not be saved: the mark is then taken back. `undone` is the event an undo cancels. */
+  onEvent?: (event: MedicationEvent, undone?: MedicationEvent) => void | Promise<void>;
   onAddMedication?: () => void;
   onOpenSettings?: () => void;
   onOpenCabinet?: () => void;
   /** Android has not allowed notifications: no reminder will be shown until the user enables them. */
   remindersOff?: boolean;
   onEnableReminders?: () => void;
+  /** The moment is right to ask for a rating. Looked at when the screen opens, so nothing appears under a finger. */
+  ratingDue?: boolean;
+  /** The question is on the screen: it must not be asked again. */
+  onRatingOffered?: () => void;
+  onRate?: () => void;
   /** Initial day to select when jumped to from History calendar. */
   focusDayKey?: string;
 }
@@ -104,14 +114,11 @@ function doseDetails(...parts: (string | undefined)[]) {
 }
 
 function describeDoseTiming(dose: MedicationDoseProjection, currentMinutes: number) {
-  if (currentMinutes > dose.displayMinutes + 30) {
-    return `Просрочено · ${formatMinutes(dose.displayMinutes)}`;
-  }
-  if (dose.status === 'postponed') {
-    return `Отложено · ${formatMinutes(dose.displayMinutes)}`;
-  }
-  if (currentMinutes < dose.displayMinutes - 30) return 'Следующий прием';
-  return `Сейчас · до ${formatMinutes(dose.displayMinutes + 30)}`;
+  const phase = dosePhase(dose, currentMinutes);
+  if (phase === 'overdue') return `Просрочено · ${formatMinutes(dose.displayMinutes)}`;
+  if (dose.status === 'postponed') return `Отложено · ${formatMinutes(dose.displayMinutes)}`;
+  if (phase === 'ahead') return 'Следующий прием';
+  return `Сейчас · до ${formatMinutes(dose.displayMinutes + doseWindowMinutes)}`;
 }
 
 function answeredTime(dose: MedicationDoseProjection) {
@@ -139,11 +146,13 @@ const rowStateLabel: Record<RowState, string> = {
 };
 
 const NOTICE_TIMEOUT_MS = 5000;
+/** One array for every render: a new one each time would restart the effect that follows it. */
+const noEvents: MedicationEvent[] = [];
 
 export function TodayScreen({
   plan,
   courses,
-  initialEvents = [],
+  initialEvents = noEvents,
   createEventId = defaultEventId,
   now = () => new Date(),
   onEvent,
@@ -152,12 +161,15 @@ export function TodayScreen({
   onOpenCabinet,
   remindersOff = false,
   onEnableReminders,
+  ratingDue = false,
+  onRatingOffered,
+  onRate,
   focusDayKey,
 }: TodayScreenProps) {
   const theme = useTheme();
   const styles = useStyles(createStyles);
   const [events, setEvents] = useState(initialEvents);
-  const [lastActionId, setLastActionId] = useState<string>();
+  const [lastAction, setLastAction] = useState<MedicationEvent>();
   const [notice, setNotice] = useState<string>();
   const [sheetDose, setSheetDose] = useState<MedicationDoseProjection>();
   const [earlyDose, setEarlyDose] = useState<MedicationDoseProjection>();
@@ -196,13 +208,13 @@ export function TodayScreen({
 
   // Auto-hide the undo snackbar so it never lingers permanently over the schedule.
   useEffect(() => {
-    if (!notice || !lastActionId) return;
+    if (!notice || !lastAction) return;
     const timer = setTimeout(() => {
       setNotice(undefined);
-      setLastActionId(undefined);
+      setLastAction(undefined);
     }, NOTICE_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [lastActionId, notice]);
+  }, [lastAction, notice]);
 
   const dayPlan = useMemo(
     () => (!courses || isToday ? plan : projectPlanFromCourses(courses, selectedDay)),
@@ -212,9 +224,29 @@ export function TodayScreen({
     () => projectMedicationDay(dayPlan, events, selectedDay),
     [dayPlan, events, selectedDay],
   );
-  const nextDose = isToday ? day.nextDose : undefined;
-  const nextDoseOverdue = Boolean(nextDose && currentMinutes > nextDose.displayMinutes + 30);
-  const nextDoseDue = Boolean(nextDose && currentMinutes >= nextDose.displayMinutes - 30);
+  const nextDose = isToday
+    ? nearestDose(
+        (dayKey) =>
+          dayKey === todayKey ? plan : courses ? projectPlanFromCourses(courses, dayKey) : [],
+        events,
+        currentDate,
+      )
+    : undefined;
+  const nextDosePhase = nextDose && dosePhase(nextDose, currentMinutes);
+  const nextDoseOverdue = nextDosePhase === 'overdue';
+  const nextDoseDue = nextDoseOverdue || nextDosePhase === 'due';
+
+  // The question is there when the screen opens or not at all, so it never comes up under a finger. For the same
+  // reason one hidden by a dose does not come back. It counts as asked only when the person could see it.
+  const [ratingOpen, setRatingOpen] = useState(ratingDue && isToday && !nextDoseDue && !remindersOff);
+  useEffect(() => {
+    if (ratingOpen) onRatingOffered?.();
+    // Once, for the question the screen has opened with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (nextDoseDue) setRatingOpen(false);
+  }, [nextDoseDue]);
 
   const week = useMemo(() => weekOf(selectedDay), [selectedDay]);
   const marks = useMemo(() => {
@@ -234,16 +266,24 @@ export function TodayScreen({
     [courses, isToday, todayKey],
   );
 
-  function appendEvent(event: MedicationEvent, message: string) {
+  /** Shows the event at once and takes it back if it could not be saved. */
+  function record(event: MedicationEvent, undone?: MedicationEvent) {
     setEvents((current) => [...current, event]);
-    setLastActionId(event.id);
+    Promise.resolve(undone ? onEvent?.(event, undone) : onEvent?.(event)).catch(() => {
+      setEvents((current) => current.filter(({ id }) => id !== event.id));
+      setLastAction((current) => (current?.id === event.id ? undefined : current));
+    });
+  }
+
+  function appendEvent(event: MedicationEvent, message: string) {
+    setLastAction(event);
     setNotice(message);
-    void onEvent?.(event);
+    record(event);
   }
 
   function recordedAtFor(dose: MedicationDoseProjection) {
     if (isToday) return now().toISOString();
-    const date = parseDay(selectedDay);
+    const date = parseDay(dose.dayKey ?? selectedDay);
     date.setHours(Math.floor(dose.scheduledMinutes / 60), dose.scheduledMinutes % 60, 0, 0);
     return date.toISOString();
   }
@@ -254,7 +294,7 @@ export function TodayScreen({
         id: createEventId(),
         type,
         doseId: dose.id,
-        dayKey: selectedDay,
+        dayKey: dose.dayKey ?? selectedDay,
         recordedAt: recordedAtFor(dose),
       },
       type === 'taken' ? 'Прием отмечен' : 'Прием пропущен',
@@ -262,47 +302,55 @@ export function TodayScreen({
   }
 
   function postponeDose(dose: MedicationDoseProjection, minutes = 10) {
+    const pressedAt = now();
+    const dayKey = dose.dayKey ?? selectedDay;
+    const event: MedicationEvent = {
+      id: createEventId(),
+      type: 'postponed',
+      doseId: dose.id,
+      dayKey,
+      recordedAt: pressedAt.toISOString(),
+      minutes,
+    };
+    const until = postponedUntil([event], dose, dayKey);
+    // Postponed before its time, a dose moves from the plan, not from now.
+    const ahead = until !== null && until.getTime() > pressedAt.getTime() + minutes * 60_000;
     appendEvent(
-      {
-        id: createEventId(),
-        type: 'postponed',
-        doseId: dose.id,
-        dayKey: selectedDay,
-        recordedAt: now().toISOString(),
-        minutes,
-      },
-      formatPostponeLabel(minutes),
+      event,
+      ahead
+        ? `Напомним в ${formatMinutes(until.getHours() * 60 + until.getMinutes())}`
+        : formatPostponeLabel(minutes),
     );
   }
 
-  function pushUndo(targetEventId: string) {
-    const event: MedicationEvent = {
-      id: createEventId(),
-      type: 'undone',
-      targetEventId,
-      dayKey: selectedDay,
-      recordedAt: now().toISOString(),
-    };
-    setEvents((current) => [...current, event]);
-    setLastActionId(undefined);
+  function pushUndo(target: MedicationEvent) {
+    setLastAction(undefined);
     setNotice(undefined);
-    void onEvent?.(event);
+    record(
+      {
+        id: createEventId(),
+        type: 'undone',
+        targetEventId: target.id,
+        // The day of the mark, not the day on screen: midnight may have passed in between.
+        dayKey: target.dayKey ?? selectedDay,
+        recordedAt: now().toISOString(),
+      },
+      target,
+    );
   }
 
   function clearMark(dose: MedicationDoseProjection) {
-    const undone = new Set(
-      events.flatMap((event) => (event.type === 'undone' ? [event.targetEventId] : [])),
-    );
+    const undone = undoneEventIds(events);
     const target = [...events]
       .reverse()
       .find(
         (event) =>
           (event.type === 'taken' || event.type === 'skipped') &&
           event.doseId === dose.id &&
-          (!event.dayKey || event.dayKey === selectedDay) &&
+          (!event.dayKey || event.dayKey === (dose.dayKey ?? selectedDay)) &&
           !undone.has(event.id),
       );
-    if (target) pushUndo(target.id);
+    if (target) pushUndo(target);
   }
 
   function takeAsNeeded(course: MedicationCourse) {
@@ -320,7 +368,7 @@ export function TodayScreen({
   }
 
   function undoLastAction() {
-    if (lastActionId) pushUndo(lastActionId);
+    if (lastAction) pushUndo(lastAction);
   }
 
   function rowState(dose: MedicationDoseProjection): RowState {
@@ -328,9 +376,10 @@ export function TodayScreen({
     if (dose.status === 'skipped') return 'skipped';
     if (isFuture) return 'future';
     if (!isToday) return 'missed';
-    if (currentMinutes > dose.displayMinutes + 30) return 'overdue';
-    if (dose.id === nextDose?.id && currentMinutes >= dose.displayMinutes - 30) return 'now';
-    return 'later';
+    if (dosePhase(dose, currentMinutes) === 'overdue') return 'overdue';
+    // Yesterday's dose on the card after midnight has the same id as today's in the list.
+    const onCard = dose.id === nextDose?.id && dose.dayKey === nextDose.dayKey;
+    return onCard && nextDoseDue ? 'now' : 'later';
   }
 
   function sheetActions(dose: MedicationDoseProjection): SheetAction[] {
@@ -538,7 +587,7 @@ export function TodayScreen({
                       {describeDoseTiming(nextDose, currentMinutes)}
                     </Text>
                   </View>
-                  {!nextDoseDue ? (
+                  {!nextDoseDue || nextDose.dayKey !== todayKey ? (
                     <Text style={styles.heroCornerTime}>
                       {formatMinutes(nextDose.displayMinutes)}
                     </Text>
@@ -638,11 +687,41 @@ export function TodayScreen({
                   <Text style={styles.emptyText}>
                     {day.skippedCount > 0
                       ? `Принято ${day.completedCount} из ${plannedCount}, пропущено ${day.skippedCount}.`
-                      : `Все ${plannedCount} ${pluralForm(plannedCount, ['прием отмечен', 'приема отмечены', 'приемов отмечены'])}.`}
+                      : plannedCount === 1
+                        ? 'Прием отмечен.'
+                        : `Все ${plannedCount} ${pluralForm(plannedCount, ['прием отмечен', 'приема отмечены', 'приемов отмечены'])}.`}
                   </Text>
                 </View>
               </View>
             )}
+          </View>
+        ) : null}
+
+        {ratingOpen && isToday && !nextDoseDue ? (
+          <View style={styles.ratingCard}>
+            <Text style={styles.ratingTitle}>Как вам «Пора»?</Text>
+            <Text style={styles.ratingText}>
+              Если приложение помогает не пропускать приемы, оцените его в RuStore. Спросим только один раз.
+            </Text>
+            <View style={styles.ratingActions}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setRatingOpen(false);
+                  onRate?.();
+                }}
+                style={({ pressed }) => [styles.ratingButton, pressed && styles.pressed]}
+              >
+                <Text style={styles.ratingButtonText}>Оценить</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setRatingOpen(false)}
+                style={({ pressed }) => [styles.ratingLater, pressed && styles.pressed]}
+              >
+                <Text style={styles.ratingLaterText}>Не сейчас</Text>
+              </Pressable>
+            </View>
           </View>
         ) : null}
 
@@ -861,7 +940,7 @@ export function TodayScreen({
         ) : null}
       </ScrollView>
 
-      {notice && lastActionId ? (
+      {notice && lastAction ? (
         <View style={styles.notice}>
           <Text style={styles.noticeText}>{notice}</Text>
           <Pressable
@@ -1302,6 +1381,63 @@ const createStyles = (theme: Theme) => ({
     fontFamily: font,
     fontSize: 13,
     lineHeight: 18,
+  },
+  ratingCard: {
+    marginTop: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: theme.line,
+    backgroundColor: theme.surface,
+  },
+  ratingTitle: {
+    color: theme.ink,
+    fontFamily: font,
+    fontSize: 16,
+    lineHeight: 21,
+    fontWeight: '700' as const,
+  },
+  ratingText: {
+    marginTop: 3,
+    color: theme.muted,
+    fontFamily: font,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  ratingActions: {
+    marginTop: 12,
+    flexDirection: 'row' as const,
+    gap: 8,
+  },
+  ratingButton: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 14,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    backgroundColor: theme.primarySoft,
+  },
+  ratingButtonText: {
+    color: theme.primaryInk,
+    fontFamily: font,
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '700' as const,
+  },
+  ratingLater: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 14,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  ratingLaterText: {
+    color: theme.muted,
+    fontFamily: font,
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '600' as const,
   },
   section: {
     marginTop: 22,

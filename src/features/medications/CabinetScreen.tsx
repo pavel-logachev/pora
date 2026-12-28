@@ -13,7 +13,8 @@ import { font, radius, useStyles, useTheme, type Theme } from '../../ui/theme';
 export interface CabinetScreenProps {
   courses: MedicationCourse[];
   onAdd: () => void;
-  onEdit: (course: MedicationCourse) => void;
+  /** `stock` when the person wants to say how much is left. */
+  onEdit: (course: MedicationCourse, field?: 'stock') => void;
   onTogglePause: (course: MedicationCourse) => void;
   onChangeStock: (course: MedicationCourse, quantity: number) => void;
   onDelete: (course: MedicationCourse) => void;
@@ -107,8 +108,11 @@ export function CabinetScreen({
 }: CabinetScreenProps) {
   const theme = useTheme();
   const styles = useStyles(createStyles);
-  const [menuCourse, setMenuCourse] = useState<MedicationCourse>();
-  const [refillCourse, setRefillCourse] = useState<MedicationCourse>();
+  // By id: the widget may lower the stock while a sheet is open.
+  const [menuCourseId, setMenuCourseId] = useState<string>();
+  const [refillCourseId, setRefillCourseId] = useState<string>();
+  const menuCourse = courses.find(({ id }) => id === menuCourseId);
+  const refillCourse = courses.find(({ id }) => id === refillCourseId);
   const [refillAmount, setRefillAmount] = useState('');
   const todayKey = toLocalDayKey(now());
 
@@ -123,7 +127,7 @@ export function CabinetScreen({
   }, [courses, todayKey]);
 
   function openRefill(course: MedicationCourse) {
-    setRefillCourse(course);
+    setRefillCourseId(course.id);
     setRefillAmount('');
   }
 
@@ -131,7 +135,7 @@ export function CabinetScreen({
     if (!refillCourse || !Number.isFinite(delta) || delta <= 0) return;
     const base = refillCourse.stockQuantity ?? 0;
     onChangeStock(refillCourse, Math.round((base + delta) * 100) / 100);
-    setRefillCourse(undefined);
+    setRefillCourseId(undefined);
     setRefillAmount('');
   }
 
@@ -212,7 +216,7 @@ export function CabinetScreen({
               accessibilityLabel={`Действия с курсом ${course.medicationName}`}
               accessibilityRole="button"
               hitSlop={6}
-              onPress={() => setMenuCourse(course)}
+              onPress={() => setMenuCourseId(course.id)}
               style={({ pressed }) => [styles.menuButton, pressed && styles.pressed]}
             >
               <PoraIcon color={theme.muted} name="dots-horizontal" size={22} />
@@ -312,7 +316,7 @@ export function CabinetScreen({
               <Pressable
                 accessibilityLabel={`Указать остаток ${course.medicationName}`}
                 accessibilityRole="button"
-                onPress={() => onEdit(course)}
+                onPress={() => onEdit(course, 'stock')}
                 style={({ pressed }) => [styles.refillButton, pressed && styles.pressed]}
               >
                 <Text style={styles.refillButtonText}>Указать</Text>
@@ -389,7 +393,7 @@ export function CabinetScreen({
               ]
             : []
         }
-        onClose={() => setMenuCourse(undefined)}
+        onClose={() => setMenuCourseId(undefined)}
         subtitle={menuCourse ? scheduleLine(menuCourse) : undefined}
         title={
           menuCourse
@@ -412,7 +416,7 @@ export function CabinetScreen({
             : []
         }
         onClose={() => {
-          setRefillCourse(undefined);
+          setRefillCourseId(undefined);
           setRefillAmount('');
         }}
         subtitle={

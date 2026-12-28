@@ -1,4 +1,11 @@
-import { projectMedicationDay, type MedicationPlanItem } from './medicationDay';
+import contract from '../../modules/pora-device-settings/contract/doseWidget.json';
+import { projectPlanFromCourses, type MedicationCourse } from './medicationCourse';
+import {
+  nearestDose,
+  projectMedicationDay,
+  type MedicationEvent,
+  type MedicationPlanItem,
+} from './medicationDay';
 
 const plan: MedicationPlanItem[] = [
   {
@@ -35,7 +42,6 @@ describe('projectMedicationDay', () => {
       'upcoming',
       'upcoming',
     ]);
-    expect(day.nextDose?.id).toBe('vitamin-d3-0730');
   });
 
   it('records a taken dose and advances the due state to the next dose', () => {
@@ -54,7 +60,6 @@ describe('projectMedicationDay', () => {
       'due',
       'upcoming',
     ]);
-    expect(day.nextDose?.id).toBe('telmisartan-0900');
   });
 
   it('postpones the current dose without changing its prescribed time', () => {
@@ -80,7 +85,6 @@ describe('projectMedicationDay', () => {
       displayMinutes: 9 * 60 + 12,
       status: 'postponed',
     });
-    expect(day.nextDose?.id).toBe('telmisartan-0900');
   });
 
   it('skips a dose without counting it as taken and advances to the next dose', () => {
@@ -100,7 +104,6 @@ describe('projectMedicationDay', () => {
       'due',
       'upcoming',
     ]);
-    expect(day.nextDose?.id).toBe('telmisartan-0900');
   });
 
   it('undoes a previously recorded action without deleting the history event', () => {
@@ -121,7 +124,6 @@ describe('projectMedicationDay', () => {
 
     expect(day.completedCount).toBe(0);
     expect(day.doses[0].status).toBe('due');
-    expect(day.nextDose?.id).toBe('vitamin-d3-0730');
   });
 
   it('does not carry yesterday’s intake state into a new local day', () => {
@@ -140,6 +142,84 @@ describe('projectMedicationDay', () => {
     );
 
     expect(day.completedCount).toBe(0);
-    expect(day.nextDose?.id).toBe('vitamin-d3-0730');
   });
+
+  it('undoes a mark although midnight has passed in between', () => {
+    const events: MedicationEvent[] = [
+      {
+        id: 'taken',
+        type: 'taken',
+        doseId: 'magnesium-2100',
+        dayKey: '2026-07-28',
+        recordedAt: new Date(2026, 6, 28, 23, 59, 58).toISOString(),
+      },
+      // Records like this one were written before: the undo carries the day it was pressed on.
+      {
+        id: 'undo',
+        type: 'undone',
+        targetEventId: 'taken',
+        dayKey: '2026-07-29',
+        recordedAt: new Date(2026, 6, 29, 0, 0, 1).toISOString(),
+      },
+    ];
+    expect(projectMedicationDay(plan, events, '2026-07-28').completedCount).toBe(0);
+  });
+
+  it.each([
+    ['pressed twice', [[9, 2, 10], [9, 3, 10]], '09:13'],
+    ['an hour, then ten minutes instead', [[9, 2, 60], [9, 5, 10]], '09:15'],
+    ['ahead of the plan', [[8, 40, 10]], '09:10'],
+    ['over midnight', [[23, 55, 10]], '24:05'],
+  ])('shows when a postponed dose comes back: %s', (_case, presses, expected) => {
+    const events = presses.map(
+      ([hours, minutes, by], index): MedicationEvent => ({
+        id: `postponed-${index}`,
+        type: 'postponed',
+        doseId: 'telmisartan-0900',
+        dayKey: '2026-07-28',
+        recordedAt: new Date(2026, 6, 28, hours, minutes).toISOString(),
+        minutes: by,
+      }),
+    );
+    const [hours, minutes] = expected.split(':').map(Number);
+    expect(projectMedicationDay(plan, events, '2026-07-28').doses[1]).toMatchObject({
+      status: 'postponed',
+      displayMinutes: hours * 60 + minutes,
+    });
+  });
+});
+
+/** One case of the contract: `answered` and `postponed` name a dose as «id day». */
+interface NearestCase {
+  case: string;
+  now: string;
+  answered?: string[];
+  postponed?: Record<string, string>;
+  dose: string | null;
+}
+
+// DoseBoardTest.kt goes through the same cases, so the card and the widget cannot offer different doses.
+describe('the dose the card is about', () => {
+  it.each((contract.nearest as unknown as NearestCase[]).map((entry) => [entry.case, entry] as const))(
+    '%s',
+    (_name, { now, answered = [], postponed = {}, dose }) => {
+      const events = [
+        ...answered.map((key): MedicationEvent => {
+          const [doseId, dayKey] = key.split(' ');
+          return { id: `taken ${key}`, type: 'taken', doseId, dayKey, recordedAt: `${dayKey}T09:00:00` };
+        }),
+        ...Object.entries(postponed).map(([key, until]): MedicationEvent => {
+          const [doseId, dayKey] = key.split(' ');
+          const recordedAt = new Date(new Date(until).getTime() - 10 * 60_000).toISOString();
+          return { id: `later ${key}`, type: 'postponed', doseId, dayKey, recordedAt, minutes: 10 };
+        }),
+      ];
+      const nearest = nearestDose(
+        (dayKey) => projectPlanFromCourses(contract.courses as unknown as MedicationCourse[], dayKey),
+        events,
+        new Date(now),
+      );
+      expect(nearest ? `${nearest.id} ${nearest.dayKey}` : null).toBe(dose);
+    },
+  );
 });

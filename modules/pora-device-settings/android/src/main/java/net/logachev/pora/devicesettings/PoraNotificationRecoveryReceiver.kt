@@ -8,6 +8,7 @@ import kotlin.concurrent.thread
 
 class PoraNotificationRecoveryReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
+    DoseWidget.refresh(context)
     val pendingResult = goAsync()
     thread {
       try {

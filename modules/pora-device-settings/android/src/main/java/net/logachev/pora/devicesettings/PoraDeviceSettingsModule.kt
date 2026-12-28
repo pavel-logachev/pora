@@ -1,6 +1,8 @@
 package net.logachev.pora.devicesettings
 
 import android.app.AlarmManager
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -9,6 +11,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import org.json.JSONObject
 
 class PoraDeviceSettingsModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -53,5 +56,44 @@ class PoraDeviceSettingsModule : Module() {
       intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       context.startActivity(intent)
     }
+
+    // Synchronous on purpose: the answer has to be on disk before the screen shows it.
+    Function("rememberAnswer") { answer: String ->
+      answers().remember(JSONObject(answer))
+      DoseWidget.refresh(context())
+    }
+
+    Function("pendingAnswers") {
+      answers().pending()
+    }
+
+    Function("settleAnswers") { ids: List<String>, known: String? ->
+      answers().settle(ids, known)
+      DoseWidget.refresh(context())
+    }
+
+    // Comes together with `settleAnswers`, which draws the widget.
+    Function("setWidgetSchedule") { schedule: String ->
+      DoseWidget.setSchedule(context(), schedule)
+    }
+
+    Function("canPinWidget") {
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && widgets()?.isRequestPinAppWidgetSupported == true
+    }
+
+    // Android asks where to put it.
+    Function("pinWidget") {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        widgets()?.requestPinAppWidget(ComponentName(context(), PoraDoseWidget::class.java), null, null)
+      }
+      Unit
+    }
   }
+
+  private fun context() = requireNotNull(appContext.reactContext)
+
+  private fun answers() = DoseAnswers(context())
+
+  /** Null on a device without home screen widgets. */
+  private fun widgets(): AppWidgetManager? = AppWidgetManager.getInstance(context())
 }

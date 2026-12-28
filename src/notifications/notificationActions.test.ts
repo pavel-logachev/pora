@@ -35,7 +35,7 @@ describe('notification actions', () => {
     );
 
     expect(first?.event).toMatchObject({
-      id: 'notification:pora:course-1:time-9:daily:2026-07-28:PORA_TAKEN',
+      id: `notification:time-9:2026-07-28:${response.notification.date}:PORA_TAKEN`,
       type: 'taken',
       doseId: 'time-9',
       dayKey: '2026-07-28',
@@ -55,5 +55,54 @@ describe('notification actions', () => {
       minutes: 10,
     });
     expect(action?.snooze?.date).toEqual(new Date(2026, 6, 29, 0, 5, 0));
+    // Shown after midnight, it is still about the morning of the 28th.
+    expect(action?.snooze?.data.scheduledDayKey).toBe('2026-07-28');
+  });
+
+  it('tells apart presses on reminders that reuse one identifier', () => {
+    const again = {
+      ...response,
+      notification: { ...response.notification, date: response.notification.date + 10 * 60_000 },
+    };
+    expect(notificationResponseToAction(again)?.event.id).not.toBe(
+      notificationResponseToAction(response)?.event.id,
+    );
+  });
+
+  it('fits the 128 characters the sync server allows for an event id', () => {
+    const uuid = '123e4567-e89b-42d3-a456-426614174000';
+    const { request } = response.notification;
+    const action = notificationResponseToAction({
+      actionIdentifier: notificationActionPostponed,
+      notification: {
+        ...response.notification,
+        request: {
+          identifier: `pora:${uuid}:${uuid}:2026-07-28:repeat-1`,
+          content: {
+            ...request.content,
+            data: { ...request.content.data, courseId: uuid, doseId: uuid },
+          },
+        },
+      },
+    });
+    expect(action?.event.id.length).toBeLessThanOrEqual(128);
+  });
+
+  it.each([
+    ['a late dose delivered after midnight', 23 * 60 + 50, new Date(2026, 6, 29, 0, 5), '2026-07-28'],
+    ['a morning dose seen two zones to the west', 540, new Date(2026, 6, 28, 7, 0), '2026-07-28'],
+  ])('answers the right day: %s', (_case, scheduledMinutes, deliveredAt, dayKey) => {
+    const { request } = response.notification;
+    const action = notificationResponseToAction({
+      ...response,
+      notification: {
+        date: deliveredAt.getTime(),
+        request: {
+          ...request,
+          content: { ...request.content, data: { ...request.content.data, scheduledMinutes } },
+        },
+      },
+    });
+    expect(action?.event.dayKey).toBe(dayKey);
   });
 });

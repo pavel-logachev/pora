@@ -4,8 +4,8 @@ import {
   isCourseActiveOn,
   type MedicationCourse,
 } from '../domain/medicationCourse';
-import { toLocalDayKey } from '../domain/localDay';
-import { projectMedicationDay, type MedicationEvent } from '../domain/medicationDay';
+import { localTime, toLocalDayKey } from '../domain/localDay';
+import { answeredDoseIds, postponedUntil, type MedicationEvent } from '../domain/medicationDay';
 import { formatStock, parseDoseAmount, stockDaysLeft } from '../domain/stock';
 
 export type NotificationTriggerPlan =
@@ -26,6 +26,28 @@ export interface MedicationNotificationJob {
   title: string;
   body: string;
   trigger: NotificationTriggerPlan;
+  /** What a `dose` job needs to set up its repeats by itself while the app stays closed, see ReminderChain.kt. */
+  repeat?: ReminderRepeat;
+}
+
+export interface ReminderRepeat {
+  minutes: number;
+  title: string;
+  body: string;
+}
+
+/** What a reminder carries along: enough to answer it, and to go on reminding, without the app. */
+export interface MedicationNotificationData extends Record<string, unknown> {
+  source: 'pora-medication-reminder';
+  courseId: string;
+  doseId: string;
+  scheduledMinutes: number;
+  scheduledDayKey?: string;
+  /** `stock` reminders have no intake buttons. Missing in reminders scheduled by 1.x. */
+  kind?: MedicationNotificationKind;
+  repeat?: ReminderRepeat;
+  /** Fingerprint of trigger + copy so reconciliation leaves unchanged alarms untouched. */
+  planSig?: string;
 }
 
 export interface NotificationPlanOptions {
@@ -42,19 +64,13 @@ const maxDatedJobs = 320;
 const repeatCount = 3;
 const repeatWindowHours = 36;
 const stockReminderMinutes = 10 * 60;
+const defaultRepeatMinutes = 15;
 
-function localDate(dayKey: string, scheduledMinutes = 0) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
-  if (!match) throw new Error(`Некорректная дата курса: ${dayKey}`);
-  return new Date(
-    Number(match[1]),
-    Number(match[2]) - 1,
-    Number(match[3]),
-    Math.floor(scheduledMinutes / 60),
-    scheduledMinutes % 60,
-    0,
-    0,
-  );
+/** Stored value of the «repeat» setting: nothing saved means the default, «0» means repeats are off. */
+export function parseRepeatMinutes(stored: string | null): number | null {
+  if (stored === null) return defaultRepeatMinutes;
+  const minutes = Number(stored);
+  return Number.isFinite(minutes) && minutes > 0 ? minutes : null;
 }
 
 function earlierDay(left: string, right: string) {
@@ -66,7 +82,7 @@ function laterDay(left: string, right: string) {
 }
 
 export function addDays(dayKey: string, days: number) {
-  const date = localDate(dayKey);
+  const date = localTime(dayKey);
   date.setDate(date.getDate() + days);
   return toLocalDayKey(date);
 }
@@ -74,6 +90,77 @@ export function addDays(dayKey: string, days: number) {
 /** One id per snoozed dose and day: scheduling it again replaces the earlier snooze. */
 export function snoozeNotificationId(courseId: string, doseId: string, dayKey: string) {
   return `pora:${courseId}:${doseId}:${dayKey}:snooze`;
+}
+
+function repeatNotificationId(courseId: string, doseId: string, dayKey: string, index: number) {
+  return `pora:${courseId}:${doseId}:${dayKey}:repeat-${index}`;
+}
+
+/** A repeat or a snooze: it only makes sense while its dose is unanswered. */
+export function isFollowUpNotificationId(identifier: string) {
+  return /:(repeat-\d+|snooze)$/.test(identifier);
+}
+
+/** What is known about a dose of one day. Android checks it right before a reminder would appear. */
+export interface DoseAnswer {
+  doseId: string;
+  dayKey: string;
+  /** `open` takes back an earlier answer: the dose reminds again. */
+  state: 'answered' | 'postponed' | 'open';
+  /** For `postponed`: earlier reminders stay silent until this moment (epoch, ms), and the widget shows it. */
+  until?: number;
+}
+
+/** Answers that can still concern an alarm: yesterday's late doses go on after midnight. */
+export function currentAnswers(
+  courses: MedicationCourse[],
+  events: MedicationEvent[],
+  now = new Date(),
+): DoseAnswer[] {
+  const today = toLocalDayKey(now);
+  return [addDays(today, -1), today, addDays(today, 1)].flatMap((dayKey) => {
+    const answered = answeredDoseIds(events, dayKey);
+    return courses
+      .flatMap(({ scheduledTimes }) => scheduledTimes)
+      .flatMap((time): DoseAnswer[] => {
+        if (answered.has(time.id)) return [{ doseId: time.id, dayKey, state: 'answered' }];
+        const until = postponedUntil(events, time, dayKey)?.getTime();
+        return until === undefined ? [] : [{ doseId: time.id, dayKey, state: 'postponed', until }];
+      });
+  });
+}
+
+/**
+ * Every alarm that belongs to one dose of one day. Known without asking the system what is scheduled, so
+ * they can be cancelled in the same moment the dose is answered. The recurring reminder is not here: it
+ * also serves the following days.
+ */
+export function doseDayNotificationIds(courseId: string, doseId: string, dayKey: string) {
+  return [
+    ...Array.from({ length: repeatCount }, (_, index) =>
+      repeatNotificationId(courseId, doseId, dayKey, index + 1),
+    ),
+    snoozeNotificationId(courseId, doseId, dayKey),
+    `pora:${courseId}:${doseId}:${dayKey}`,
+  ];
+}
+
+/**
+ * The day a delivered reminder is about. A recurring reminder carries no day of its own, so it is the day
+ * of delivery – unless a late evening dose was delivered after midnight. Half a day of slack keeps a
+ * time zone change on the road from moving a morning dose to yesterday.
+ */
+export function reminderDayKey(
+  data: { scheduledDayKey?: unknown; scheduledMinutes?: unknown },
+  deliveredAt: Date,
+) {
+  if (typeof data.scheduledDayKey === 'string') return data.scheduledDayKey;
+  const deliveredDay = toLocalDayKey(deliveredAt);
+  const deliveredMinutes = deliveredAt.getHours() * 60 + deliveredAt.getMinutes();
+  return typeof data.scheduledMinutes === 'number' &&
+    data.scheduledMinutes - deliveredMinutes > 12 * 60
+    ? addDays(deliveredDay, -1)
+    : deliveredDay;
 }
 
 export function medicationTitle(course: Pick<MedicationCourse, 'medicationName' | 'strength'>) {
@@ -107,6 +194,7 @@ function doseJob(
   time: MedicationCourse['scheduledTimes'][number],
   idSuffix: string,
   trigger: NotificationTriggerPlan,
+  repeatMinutes: number | null,
   scheduledDayKey?: string,
 ): MedicationNotificationJob {
   return {
@@ -119,7 +207,40 @@ function doseJob(
     title: doseTitle(course),
     body: doseBody(course, time.scheduledMinutes),
     trigger,
+    ...(repeatMinutes ? { repeat: repeatOf(course, time, repeatMinutes) } : {}),
   };
+}
+
+function repeatOf(
+  course: MedicationCourse,
+  time: MedicationCourse['scheduledTimes'][number],
+  minutes: number,
+): ReminderRepeat {
+  return {
+    minutes,
+    title: `Не забудьте: ${medicationTitle(course)}`,
+    body: `${doseBody(course, time.scheduledMinutes)}. Еще не отмечено`,
+  };
+}
+
+function weeklyJob(
+  course: MedicationCourse,
+  time: MedicationCourse['scheduledTimes'][number],
+  weekday: number,
+  repeatMinutes: number | null,
+) {
+  return doseJob(
+    course,
+    time,
+    `weekly-${weekday}`,
+    {
+      kind: 'weekly',
+      weekday: isoToExpoWeekday(weekday),
+      hour: Math.floor(time.scheduledMinutes / 60),
+      minute: time.scheduledMinutes % 60,
+    },
+    repeatMinutes,
+  );
 }
 
 function stockJob(course: MedicationCourse, now: Date): MedicationNotificationJob | null {
@@ -140,10 +261,10 @@ function stockJob(course: MedicationCourse, now: Date): MedicationNotificationJo
       : Math.max(0, Math.floor((course.stockQuantity - threshold) / perDay));
   let dayKey = addDays(today, daysUntilLow);
   if (course.endDay && dayKey > course.endDay) return null;
-  let date = localDate(dayKey, stockReminderMinutes);
+  let date = localTime(dayKey, stockReminderMinutes);
   if (date.getTime() <= now.getTime()) {
     dayKey = addDays(dayKey, 1);
-    date = localDate(dayKey, stockReminderMinutes);
+    date = localTime(dayKey, stockReminderMinutes);
   }
   const daysLeft = stockDaysLeft({
     dose: course.dose,
@@ -180,6 +301,9 @@ export function buildNotificationPlan(
   const horizonDay = addDays(today, horizonDays);
   const recurring: MedicationNotificationJob[] = [];
   const dated: MedicationNotificationJob[] = [];
+  const events = settings.events ?? [];
+  const repeatMinutes = settings.repeatMinutes && settings.repeatMinutes > 0 ? settings.repeatMinutes : null;
+  const answeredToday = answeredDoseIds(events, today);
 
   for (const course of courses) {
     if (course.isPaused || (course.endDay && course.endDay < today)) continue;
@@ -194,11 +318,17 @@ export function buildNotificationPlan(
     if (openEnded && schedule.kind === 'daily') {
       for (const time of times) {
         recurring.push(
-          doseJob(course, time, 'daily', {
-            kind: 'daily',
-            hour: Math.floor(time.scheduledMinutes / 60),
-            minute: time.scheduledMinutes % 60,
-          }),
+          doseJob(
+            course,
+            time,
+            'daily',
+            {
+              kind: 'daily',
+              hour: Math.floor(time.scheduledMinutes / 60),
+              minute: time.scheduledMinutes % 60,
+            },
+            repeatMinutes,
+          ),
         );
       }
       continue;
@@ -207,14 +337,7 @@ export function buildNotificationPlan(
     if (openEnded && schedule.kind === 'weekdays') {
       for (const weekday of schedule.weekdays) {
         for (const time of times) {
-          recurring.push(
-            doseJob(course, time, `weekly-${weekday}`, {
-              kind: 'weekly',
-              weekday: isoToExpoWeekday(weekday),
-              hour: Math.floor(time.scheduledMinutes / 60),
-              minute: time.scheduledMinutes % 60,
-            }),
-          );
+          recurring.push(weeklyJob(course, time, weekday, repeatMinutes));
         }
       }
       continue;
@@ -225,17 +348,18 @@ export function buildNotificationPlan(
     for (let dayKey = firstDay; dayKey <= lastDay; dayKey = addDays(dayKey, 1)) {
       if (!isScheduledOn(schedule, course.startDay, dayKey)) continue;
       for (const time of times) {
-        const date = localDate(dayKey, time.scheduledMinutes);
+        const date = localTime(dayKey, time.scheduledMinutes);
         if (date.getTime() <= now.getTime()) continue;
-        dated.push(doseJob(course, time, dayKey, { kind: 'date', date }, dayKey));
+        if (dayKey === today && answeredToday.has(time.id)) continue;
+        dated.push(doseJob(course, time, dayKey, { kind: 'date', date }, repeatMinutes, dayKey));
       }
     }
   }
 
   // Snoozed doses and repeats for doses that are still unanswered in the next day and a half.
-  // Both come from recorded events, so every reconcile rebuilds them instead of dropping them.
+  // Both come from recorded events, so every reconcile rebuilds them instead of dropping them. Later repeats are
+  // set up by the reminders themselves, see ReminderChain.kt.
   const repeats: MedicationNotificationJob[] = [];
-  const repeatMinutes = settings.repeatMinutes ?? null;
   const windowEnd = now.getTime() + repeatWindowHours * 3_600_000;
   {
     for (let offset = -1; offset <= 2; offset += 1) {
@@ -245,51 +369,13 @@ export function buildNotificationPlan(
           isCourseActiveOn(course, dayKey) &&
           isScheduledOn(courseSchedule(course), course.startDay, dayKey),
       );
-      const day = projectMedicationDay(
-        activeCourses.flatMap((course) =>
-          course.scheduledTimes.map((time) => ({
-            id: time.id,
-            medicationName: course.medicationName,
-            dose: course.dose,
-            scheduledMinutes: time.scheduledMinutes,
-          })),
-        ),
-        settings.events ?? [],
-        dayKey,
-      );
-      const answered = new Set(
-        day.doses
-          .filter(({ status }) => status === 'taken' || status === 'skipped')
-          .map(({ id }) => id),
-      );
-      const snoozedDates = new Map<string, Date>();
-      const undoneIds = new Set(
-        (settings.events ?? [])
-          .filter((event) => event.type === 'undone' && (!event.dayKey || event.dayKey === dayKey))
-          .map((event) => (event.type === 'undone' ? event.targetEventId : '')),
-      );
-      for (const event of settings.events ?? []) {
-        if (
-          event.type !== 'postponed' ||
-          undoneIds.has(event.id) ||
-          (event.dayKey && event.dayKey !== dayKey)
-        ) {
-          continue;
-        }
-        const pressedAt = new Date(event.recordedAt);
-        if (Number.isNaN(pressedAt.getTime())) continue;
-        const candidate = new Date(pressedAt.getTime() + event.minutes * 60_000);
-        const current = snoozedDates.get(event.doseId);
-        if (!current || candidate.getTime() > current.getTime()) {
-          snoozedDates.set(event.doseId, candidate);
-        }
-      }
+      const answered = answeredDoseIds(events, dayKey);
       for (const course of activeCourses) {
         for (const time of course.scheduledTimes) {
           if (answered.has(time.id)) continue;
-          const snoozeDate = snoozedDates.get(time.id);
+          const snoozeDate = postponedUntil(events, time, dayKey);
           let firstRepeatAfter = now.getTime();
-          if (snoozeDate !== undefined) {
+          if (snoozeDate) {
             // The next repeat comes no sooner than a full repeat interval after the snooze.
             firstRepeatAfter = Math.max(
               firstRepeatAfter,
@@ -309,19 +395,20 @@ export function buildNotificationPlan(
               });
             }
           }
-          if (!repeatMinutes || repeatMinutes <= 0) continue;
+          if (!repeatMinutes) continue;
+          const { title, body } = repeatOf(course, time, repeatMinutes);
           for (let index = 1; index <= repeatCount; index += 1) {
-            const date = localDate(dayKey, time.scheduledMinutes + index * repeatMinutes);
+            const date = localTime(dayKey, time.scheduledMinutes + index * repeatMinutes);
             if (date.getTime() <= firstRepeatAfter || date.getTime() > windowEnd) continue;
             repeats.push({
-              id: `pora:${course.id}:${time.id}:${dayKey}:repeat-${index}`,
+              id: repeatNotificationId(course.id, time.id, dayKey, index),
               kind: 'repeat',
               courseId: course.id,
               doseId: time.id,
               scheduledMinutes: time.scheduledMinutes,
               scheduledDayKey: dayKey,
-              title: `Не забудьте: ${medicationTitle(course)}`,
-              body: `${doseBody(course, time.scheduledMinutes)}. Еще не отмечено`,
+              title,
+              body,
               trigger: { kind: 'date', date },
             });
           }
@@ -349,5 +436,19 @@ export function notificationJobSignature(job: MedicationNotificationJob): string
       : job.trigger.kind === 'weekly'
         ? `w:${job.trigger.weekday}:${job.trigger.hour}:${job.trigger.minute}`
         : `t:${Math.floor(job.trigger.date.getTime() / 1000)}`;
-  return `${job.kind}|${triggerKey}|${job.title}|${job.body}`;
+  const repeatKey = job.repeat ? `|r:${job.repeat.minutes}` : '';
+  return `${job.kind}|${triggerKey}|${job.title}|${job.body}${repeatKey}`;
+}
+
+export function notificationData(job: MedicationNotificationJob): MedicationNotificationData {
+  return {
+    source: 'pora-medication-reminder',
+    courseId: job.courseId,
+    doseId: job.doseId,
+    scheduledMinutes: job.scheduledMinutes,
+    ...(job.scheduledDayKey ? { scheduledDayKey: job.scheduledDayKey } : {}),
+    kind: job.kind,
+    ...(job.repeat ? { repeat: job.repeat } : {}),
+    planSig: notificationJobSignature(job),
+  };
 }

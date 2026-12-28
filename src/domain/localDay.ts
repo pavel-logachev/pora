@@ -5,6 +5,27 @@ export function toLocalDayKey(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+/** The moment of `dayKey` that is `minutes` after midnight, in local time. */
+export function localTime(dayKey: string, minutes = 0): Date {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) throw new Error(`Некорректная дата курса: ${dayKey}`);
+  return new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Math.floor(minutes / 60),
+    minutes % 60,
+    0,
+    0,
+  );
+}
+
+export function shiftDay(dayKey: string, days: number): string {
+  const date = localTime(dayKey, 12 * 60);
+  date.setDate(date.getDate() + days);
+  return toLocalDayKey(date);
+}
+
 export interface WeekViewDay {
   weekday: string;
   date: number;

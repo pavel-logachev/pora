@@ -1,0 +1,65 @@
+{
+  "courses": [
+    { "id": "A", "medicationName": "Золофт", "strength": "100 мг", "dose": "1 таблетка", "foodRelation": "после еды", "startDay": "2026-12-01", "endDay": null, "isPaused": false, "scheduledTimes": [{ "id": "a9", "scheduledMinutes": 540 }, { "id": "a21", "scheduledMinutes": 1260 }] },
+    { "id": "B", "medicationName": "Витамин D", "dose": "2 капли", "startDay": "2026-12-01", "endDay": null, "isPaused": false, "schedule": { "kind": "weekdays", "weekdays": [1, 5] }, "scheduledTimes": [{ "id": "b", "scheduledMinutes": 540 }] },
+    { "id": "C", "medicationName": "Раз в три дня", "dose": "1", "startDay": "2026-12-26", "endDay": "2027-01-04", "isPaused": false, "schedule": { "kind": "interval", "everyDays": 3 }, "scheduledTimes": [{ "id": "c", "scheduledMinutes": 480 }] },
+    { "id": "D", "medicationName": "Два дня через день", "dose": "1", "startDay": "2026-12-27", "endDay": null, "isPaused": false, "schedule": { "kind": "cycle", "onDays": 2, "offDays": 1 }, "scheduledTimes": [{ "id": "d", "scheduledMinutes": 600 }] },
+    { "id": "E", "medicationName": "На паузе", "dose": "1", "startDay": "2026-12-01", "endDay": null, "isPaused": true, "scheduledTimes": [{ "id": "e", "scheduledMinutes": 540 }] },
+    { "id": "F", "medicationName": "От головы", "dose": "1", "startDay": "2026-12-01", "endDay": null, "isPaused": false, "schedule": { "kind": "asNeeded" }, "scheduledTimes": [] },
+    { "id": "G", "medicationName": "Один день", "dose": "1", "startDay": "2027-01-01", "endDay": "2027-01-01", "isPaused": false, "scheduledTimes": [{ "id": "g", "scheduledMinutes": 720 }] },
+    { "id": "H", "medicationName": "Перед сном", "dose": "1", "startDay": "2026-12-28", "endDay": "2026-12-28", "isPaused": false, "scheduledTimes": [{ "id": "h", "scheduledMinutes": 1430 }] }
+  ],
+  "schedule": [
+    { "title": "Золофт", "strength": "100\u00a0мг", "detail": "1\u00a0таблетка, после\u00a0еды", "startDay": "2026-12-01", "endDay": null, "schedule": { "kind": "daily" }, "times": [{ "doseId": "a9", "minutes": 540 }, { "doseId": "a21", "minutes": 1260 }] },
+    { "title": "Витамин D", "strength": "", "detail": "2\u00a0капли", "startDay": "2026-12-01", "endDay": null, "schedule": { "kind": "weekdays", "weekdays": [1, 5] }, "times": [{ "doseId": "b", "minutes": 540 }] },
+    { "title": "Раз в три дня", "strength": "", "detail": "1", "startDay": "2026-12-26", "endDay": "2027-01-04", "schedule": { "kind": "interval", "everyDays": 3 }, "times": [{ "doseId": "c", "minutes": 480 }] },
+    { "title": "Два дня через день", "strength": "", "detail": "1", "startDay": "2026-12-27", "endDay": null, "schedule": { "kind": "cycle", "onDays": 2, "offDays": 1 }, "times": [{ "doseId": "d", "minutes": 600 }] },
+    { "title": "Один день", "strength": "", "detail": "1", "startDay": "2027-01-01", "endDay": "2027-01-01", "schedule": { "kind": "daily" }, "times": [{ "doseId": "g", "minutes": 720 }] },
+    { "title": "Перед сном", "strength": "", "detail": "1", "startDay": "2026-12-28", "endDay": "2026-12-28", "schedule": { "kind": "daily" }, "times": [{ "doseId": "h", "minutes": 1430 }] }
+  ],
+  "days": {
+    "2026-11-30": [],
+    "2026-12-26": ["c", "a9", "a21"],
+    "2026-12-28": ["a9", "b", "d", "a21", "h"],
+    "2026-12-29": ["c", "a9", "a21"],
+    "2026-12-30": ["a9", "d", "a21"],
+    "2027-01-01": ["c", "a9", "b", "g", "a21"],
+    "2027-01-04": ["c", "a9", "b", "a21"],
+    "2027-01-07": ["a9", "a21"],
+    "2028-02-29": ["a9", "d", "a21"]
+  },
+  "nearest": [
+    { "case": "the first one of the day", "now": "2026-12-28T07:00", "dose": "a9 2026-12-28" },
+    { "case": "of the doses of one hour the first in the plan", "now": "2026-12-28T09:00", "dose": "a9 2026-12-28" },
+    { "case": "then the second", "now": "2026-12-28T09:00", "answered": ["a9 2026-12-28"], "dose": "b 2026-12-28" },
+    { "case": "what is due now, not what was postponed to later", "now": "2026-12-28T09:20", "postponed": { "a9 2026-12-28": "2026-12-28T10:00" }, "dose": "b 2026-12-28" },
+    { "case": "a postponed one waits for its turn by its new time", "now": "2026-12-28T09:40", "postponed": { "a9 2026-12-28": "2026-12-28T10:02" }, "answered": ["b 2026-12-28"], "dose": "d 2026-12-28" },
+    { "case": "and comes when it is the earliest", "now": "2026-12-28T09:40", "postponed": { "a9 2026-12-28": "2026-12-28T09:50" }, "answered": ["b 2026-12-28"], "dose": "a9 2026-12-28" },
+    { "case": "what is due now, not what was missed", "now": "2026-12-28T20:30", "dose": "a21 2026-12-28" },
+    { "case": "a minute earlier the last of the missed", "now": "2026-12-28T20:29", "dose": "d 2026-12-28" },
+    { "case": "of the missed ones of one hour the first in the plan", "now": "2026-12-28T10:31", "answered": ["d 2026-12-28"], "dose": "a9 2026-12-28" },
+    { "case": "still due at the last minute of its half an hour", "now": "2026-12-28T21:30", "dose": "a21 2026-12-28" },
+    { "case": "what was missed, not what is still ahead", "now": "2026-12-28T23:19", "dose": "a21 2026-12-28" },
+    { "case": "a late one after midnight", "now": "2026-12-29T00:20", "dose": "h 2026-12-28" },
+    { "case": "until its time is out", "now": "2026-12-29T00:21", "dose": "c 2026-12-29" },
+    { "case": "a late one postponed over midnight does not get lost before its time", "now": "2026-12-29T00:10", "postponed": { "h 2026-12-28": "2026-12-29T01:05" }, "dose": "h 2026-12-28" },
+    { "case": "nor in its time", "now": "2026-12-29T01:35", "postponed": { "h 2026-12-28": "2026-12-29T01:05" }, "dose": "h 2026-12-28" },
+    { "case": "an answered one gives way to the morning", "now": "2026-12-29T00:10", "answered": ["h 2026-12-28"], "dose": "c 2026-12-29" },
+    { "case": "nothing when the day is over", "now": "2026-12-28T22:00", "answered": ["a9 2026-12-28", "b 2026-12-28", "d 2026-12-28", "a21 2026-12-28", "h 2026-12-28"], "dose": null },
+    { "case": "nothing on a day without doses", "now": "2026-11-30T10:00", "dose": null }
+  ],
+  "taken": {
+    "id": "widget:{doseId}:{dayKey}:{ms}",
+    "doseId": "{doseId}",
+    "dayKey": "{dayKey}",
+    "state": "answered",
+    "event": { "id": "widget:{doseId}:{dayKey}:{ms}", "type": "taken", "doseId": "{doseId}", "dayKey": "{dayKey}", "recordedAt": "{iso}" }
+  },
+  "undone": {
+    "id": "widget:{doseId}:{dayKey}:{ms}:undo",
+    "doseId": "{doseId}",
+    "dayKey": "{dayKey}",
+    "state": "open",
+    "event": { "id": "widget:{doseId}:{dayKey}:{ms}:undo", "type": "undone", "targetEventId": "{target}", "dayKey": "{dayKey}", "recordedAt": "{iso}" }
+  }
+}

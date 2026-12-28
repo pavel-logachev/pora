@@ -1,0 +1,44 @@
+{
+  "repeatMinutes": 15,
+  "course": {
+    "id": "c", "medicationId": "m", "medicationName": "Золофт", "strength": "100 мг", "dose": "1 таблетка", "foodRelation": "после еды",
+    "startDay": "{day-8}", "endDay": null, "isPaused": false, "schedule": { "kind": "interval", "everyDays": 2 },
+    "scheduledTimes": [{ "id": "d", "scheduledMinutes": 1430 }],
+    "stockQuantity": null, "stockUnit": null, "lowStockThreshold": null
+  },
+  "schedule": [
+    { "title": "Золофт", "strength": "100\u00a0мг", "detail": "1\u00a0таблетка, после\u00a0еды", "startDay": "{day-8}", "endDay": null, "schedule": { "kind": "interval", "everyDays": 2 }, "times": [{ "doseId": "d", "minutes": 1430 }] }
+  ],
+  "fired": { "id": "pora:c:d:{day}", "kind": "dose", "day": 0, "minutes": 1430 },
+  "adds": [
+    { "id": "pora:c:d:{day}:repeat-1", "kind": "repeat", "day": 0, "minutes": 1445 },
+    { "id": "pora:c:d:{day}:repeat-2", "kind": "repeat", "day": 0, "minutes": 1460 },
+    { "id": "pora:c:d:{day}:repeat-3", "kind": "repeat", "day": 0, "minutes": 1475 },
+    { "id": "pora:c:d:{day}", "kind": "dose", "day": 2, "minutes": 1430 },
+    { "id": "pora:c:d:{day}", "kind": "dose", "day": 4, "minutes": 1430 },
+    { "id": "pora:c:d:{day}", "kind": "dose", "day": 6, "minutes": 1430 },
+    { "id": "pora:c:d:{day}", "kind": "dose", "day": 8, "minutes": 1430 },
+    { "id": "pora:c:d:{day}", "kind": "dose", "day": 10, "minutes": 1430 },
+    { "id": "pora:c:d:{day}", "kind": "dose", "day": 12, "minutes": 1430 },
+    { "id": "pora:c:d:{day}", "kind": "dose", "day": 14, "minutes": 1430 }
+  ],
+  "content": {
+    "dose": {
+      "title": "Пора: Золофт 100 мг",
+      "body": "Прием в 23:50 · 1 таблетка, после\u00a0еды",
+      "data": {
+        "source": "pora-medication-reminder", "courseId": "c", "doseId": "d", "scheduledMinutes": 1430, "scheduledDayKey": "{day}", "kind": "dose",
+        "repeat": { "minutes": 15, "title": "Не забудьте: Золофт 100 мг", "body": "Прием в 23:50 · 1 таблетка, после\u00a0еды. Еще не отмечено" },
+        "planSig": "dose|t:{seconds}|Пора: Золофт 100 мг|Прием в 23:50 · 1 таблетка, после\u00a0еды|r:15"
+      }
+    },
+    "repeat": {
+      "title": "Не забудьте: Золофт 100 мг",
+      "body": "Прием в 23:50 · 1 таблетка, после\u00a0еды. Еще не отмечено",
+      "data": {
+        "source": "pora-medication-reminder", "courseId": "c", "doseId": "d", "scheduledMinutes": 1430, "scheduledDayKey": "{day}", "kind": "repeat",
+        "planSig": "repeat|t:{seconds}|Не забудьте: Золофт 100 мг|Прием в 23:50 · 1 таблетка, после\u00a0еды. Еще не отмечено"
+      }
+    }
+  }
+}

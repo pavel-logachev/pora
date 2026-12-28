@@ -26,9 +26,15 @@ import {
   type MedicationCourse,
   type NewMedicationCourseInput,
 } from './src/domain/medicationCourse';
-import type { MedicationEvent } from './src/domain/medicationDay';
+import { postponedUntil, type MedicationEvent } from './src/domain/medicationDay';
 import { toLocalDayKey } from './src/domain/localDay';
-import { doseBody, medicationTitle, snoozeNotificationId } from './src/notifications/notificationPlan';
+import {
+  doseBody,
+  medicationTitle,
+  parseRepeatMinutes,
+  snoozeNotificationId,
+  type DoseAnswer,
+} from './src/notifications/notificationPlan';
 import { HistoryScreen } from './src/features/history/HistoryScreen';
 import { shareDoctorSummary, shareHistoryCsv } from './src/features/history/exportHistory';
 import { AccountScreen, type SyncStatus } from './src/features/auth/AccountScreen';
@@ -39,20 +45,25 @@ import { CabinetScreen } from './src/features/medications/CabinetScreen';
 import { PrivacyScreen } from './src/features/settings/PrivacyScreen';
 import { RemindersHealthScreen } from './src/features/settings/RemindersHealthScreen';
 import { SettingsScreen } from './src/features/settings/SettingsScreen';
+import { openStorePage } from './src/features/today/storePage';
 import { TodayScreen } from './src/features/today/TodayScreen';
+import { isRatingDue } from './src/domain/ratingOffer';
 import { notificationResponseToAction } from './src/notifications/notificationActions';
 import {
+  addWidget,
+  canAddWidget,
+  cancelDoseReminders,
   getNotificationCapability,
   initializeNotificationSystem,
   Notifications,
   openBatteryOptimizationSettings,
   openExactAlarmSettings,
-  dismissPresentedDoseNotifications,
   sendTestNotification,
   reconcileNotificationSchedule,
+  recordWithReminders,
+  recoverPendingAnswers,
   requestNotificationPermission,
   scheduleSnoozeNotification,
-  type MedicationNotificationData,
   type NotificationCapability,
 } from './src/notifications/notificationService';
 import { PoraApiClient, type AuthSession } from './src/sync/apiClient';
@@ -193,10 +204,13 @@ function PoraApp({
 
   const [recoveryCode, setRecoveryCode] = useState<string>();
   const [editingCourse, setEditingCourse] = useState<MedicationCourse>();
+  const [editingStock, setEditingStock] = useState(false);
   const [courses, setCourses] = useState<MedicationCourse[]>([]);
   const [storedEvents, setStoredEvents] = useState<MedicationEvent[]>([]);
   const [ready, setReady] = useState(false);
   const [storageError, setStorageError] = useState(false);
+  /** The rating is asked for once in the life of the app. True until the storage says it has not been. */
+  const [ratingAsked, setRatingAsked] = useState(true);
   const [notificationCapability, setNotificationCapability] =
     useState<NotificationCapability>({
       permission: 'not-determined',
@@ -218,37 +232,51 @@ function PoraApp({
   const plan = useMemo(() => projectPlanFromCourses(courses, todayKey), [courses, todayKey]);
   const getNow = useCallback(() => new Date(), []);
 
+  const loadReminderState = useCallback(async () => {
+    const stored = await repository.loadReminderState();
+    return { ...stored, repeatMinutes: parseRepeatMinutes(stored.repeatMinutes) };
+  }, [repository]);
+
   const reloadData = useCallback(async () => {
-    const [nextCourses, nextEvents, storedRepeat, storedTheme] = await Promise.all([
-      repository.listCourses(),
-      repository.loadMedicationEvents(),
-      repository.getSetting('repeatMinutes'),
+    const [stored, storedTheme] = await Promise.all([
+      loadReminderState(),
       repository.getSetting('themePreference'),
     ]);
-    setCourses(nextCourses);
-    setStoredEvents(nextEvents);
-    if (storedRepeat !== null) {
-      const parsed = Number(storedRepeat);
-      setRepeatMinutes(Number.isFinite(parsed) && parsed > 0 ? parsed : null);
-    }
+    setCourses(stored.courses);
+    setStoredEvents(stored.events);
+    setRepeatMinutes(stored.repeatMinutes);
     if (storedTheme !== null) {
       onChangeThemePreference(parseThemePreference(storedTheme));
     }
-  }, [onChangeThemePreference, repository]);
+  }, [loadReminderState, onChangeThemePreference, repository]);
+
+  const collectAnswers = useCallback(
+    () => recoverPendingAnswers((event) => repository.appendMedicationEvent(event)),
+    [repository],
+  );
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([reloadData(), syncEnabled ? api.loadSession() : Promise.resolve(null)])
-      .catch(() => {
-        if (mounted) setStorageError(true);
-      })
+    const failed = () => {
+      if (mounted) setStorageError(true);
+    };
+    const data = collectAnswers().catch(failed).then(reloadData);
+    const rating = repository
+      .getSetting('ratingAsked')
+      .then((askedAt) => setRatingAsked(askedAt !== null));
+    // Known before the first screen: it decides what the screen opens with.
+    const capability = getNotificationCapability()
+      .then(setNotificationCapability)
+      .catch(() => undefined);
+    Promise.all([data, rating, capability, syncEnabled ? api.loadSession() : Promise.resolve(null)])
+      .catch(failed)
       .finally(() => {
         if (mounted) setReady(true);
       });
     return () => {
       mounted = false;
     };
-  }, [api, reloadData]);
+  }, [api, collectAnswers, reloadData, repository]);
 
   const performSync = useCallback(async () => {
     if (!syncEnabled || !api.getSession()) {
@@ -275,15 +303,14 @@ function PoraApp({
     const capability = await getNotificationCapability();
     setNotificationCapability(capability);
     setCapabilityChecked(true);
-    if (capability.permission === 'granted') {
-      await reconcileNotificationSchedule(courses, { events: storedEvents, repeatMinutes });
-    }
-  }, [courses, repeatMinutes, storedEvents]);
+    await reconcileNotificationSchedule(loadReminderState);
+  }, [loadReminderState]);
 
+  // The schedule is rebuilt from storage; courses and events are here only to say when it has changed.
   useEffect(() => {
     if (!ready) return;
     void refreshNotificationSystem().catch(() => undefined);
-  }, [ready, refreshNotificationSystem]);
+  }, [courses, ready, refreshNotificationSystem, storedEvents]);
 
   // Ask Android's single native notification prompt right after the first medicine is added,
   // without piling a cascade of custom Alert dialogs on top of the user.
@@ -295,20 +322,10 @@ function PoraApp({
     void requestNotificationPermission()
       .then((cap) => {
         setNotificationCapability(cap);
-        if (cap.permission === 'granted') {
-          return reconcileNotificationSchedule(courses, { events: storedEvents, repeatMinutes });
-        }
-        return undefined;
+        return reconcileNotificationSchedule(loadReminderState);
       })
       .catch(() => undefined);
-  }, [
-    ready,
-    capabilityChecked,
-    courses,
-    notificationCapability.permission,
-    repeatMinutes,
-    storedEvents,
-  ]);
+  }, [ready, capabilityChecked, courses, loadReminderState, notificationCapability.permission]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -316,36 +333,52 @@ function PoraApp({
       if (state === 'active') {
         const current = toLocalDayKey(new Date());
         setTodayKey((prev) => (prev === current ? prev : current));
-        void refreshNotificationSystem().catch(() => undefined);
+        // The widget may have been used while the app was in the background.
+        void collectAnswers()
+          .then((count) => (count > 0 ? reloadData() : undefined))
+          .catch(() => setStorageError(true))
+          .then(refreshNotificationSystem)
+          .catch(() => undefined);
         if (api.getSession()) void performSync();
       }
     });
     return () => subscription.remove();
-  }, [api, performSync, refreshNotificationSystem]);
+  }, [api, collectAnswers, performSync, refreshNotificationSystem, reloadData]);
 
   const processNotificationResponse = useCallback(
     async (response: Parameters<typeof notificationResponseToAction>[0]) => {
       const action = notificationResponseToAction(response);
       if (!action) return;
-      await repository.appendMedicationEvent(action.event);
-      if (action.snooze) {
-        await scheduleSnoozeNotification(
-          action.snooze.identifier,
-          action.snooze.data,
-          action.snooze.title,
-          action.snooze.body,
-          action.snooze.date,
-        );
-      }
+      const { courseId, event, snooze } = action;
+      await recordWithReminders({
+        event,
+        answer: {
+          doseId: event.doseId,
+          dayKey: event.dayKey,
+          ...(snooze
+            ? { state: 'postponed', until: snooze.date.getTime() }
+            : { state: 'answered' }),
+        },
+        applyNow: () =>
+          snooze
+            ? scheduleSnoozeNotification(
+                snooze.identifier,
+                snooze.data,
+                snooze.title,
+                snooze.body,
+                snooze.date,
+              )
+            : cancelDoseReminders(courseId, event.doseId, event.dayKey),
+        record: () => repository.appendMedicationEvent(event),
+        loadState: loadReminderState,
+      });
+      setStorageError(false);
       await Notifications.dismissNotificationAsync(action.notificationIdentifier);
-      if (action.event.type === 'taken' || action.event.type === 'skipped') {
-        await dismissPresentedDoseNotifications(action.event.doseId, action.event.dayKey);
-      }
       await reloadData();
       setActiveTab('today');
       setActiveScreen('tabs');
     },
-    [reloadData, repository],
+    [loadReminderState, reloadData, repository],
   );
 
   useEffect(() => {
@@ -366,40 +399,59 @@ function PoraApp({
     return () => subscription.remove();
   }, [processNotificationResponse]);
 
-  async function handleEvent(event: MedicationEvent) {
-    try {
-      await repository.appendMedicationEvent(event);
-      await reloadData();
-      if (event.type === 'taken' || event.type === 'skipped') {
-        void dismissPresentedDoseNotifications(event.doseId, event.dayKey).catch(() => undefined);
-      }
-      if (event.type === 'postponed') {
-        const course = courses.find((candidate) =>
-          candidate.scheduledTimes.some((time) => time.id === event.doseId),
-        );
-        if (course) {
-          const data: MedicationNotificationData = {
+  /** What an action in the app means for the reminders. The alarms brought back by an undo need the full reconcile. */
+  function reminderChange(
+    event: MedicationEvent,
+    undone?: MedicationEvent,
+  ): { answer: DoseAnswer; applyNow?: () => Promise<unknown> } {
+    const source = event.type === 'undone' ? undone : event;
+    const doseId = source && source.type !== 'undone' ? source.doseId : '';
+    const dayKey = source?.dayKey ?? toLocalDayKey(new Date());
+    if (event.type === 'undone') return { answer: { doseId, dayKey, state: 'open' } };
+    const answered: DoseAnswer = { doseId, dayKey, state: 'answered' };
+    const course = courses.find(({ scheduledTimes }) => scheduledTimes.some(({ id }) => id === doseId));
+    const time = course?.scheduledTimes.find(({ id }) => id === doseId);
+    if (!course || !time) return { answer: answered };
+    if (event.type !== 'postponed') {
+      return { answer: answered, applyNow: () => cancelDoseReminders(course.id, doseId, dayKey) };
+    }
+    const until = postponedUntil([event], time, dayKey);
+    if (!until) return { answer: { doseId, dayKey, state: 'open' } };
+    return {
+      answer: { doseId, dayKey, state: 'postponed', until: until.getTime() },
+      applyNow: () =>
+        scheduleSnoozeNotification(
+          snoozeNotificationId(course.id, doseId, dayKey),
+          {
             source: 'pora-medication-reminder',
             courseId: course.id,
-            doseId: event.doseId,
-            scheduledMinutes:
-              course.scheduledTimes.find((time) => time.id === event.doseId)
-                ?.scheduledMinutes ?? 0,
-            ...(event.dayKey ? { scheduledDayKey: event.dayKey } : {}),
-          };
-          await scheduleSnoozeNotification(
-            snoozeNotificationId(course.id, event.doseId, event.dayKey ?? toLocalDayKey(new Date())),
-            data,
-            `Вы просили напомнить: ${medicationTitle(course)}`,
-            doseBody(course, data.scheduledMinutes, true),
-            new Date(new Date(event.recordedAt).getTime() + event.minutes * 60 * 1000),
-          );
-        }
-      }
-      if (api.getSession()) void performSync();
-    } catch {
+            doseId,
+            scheduledMinutes: time.scheduledMinutes,
+            scheduledDayKey: dayKey,
+          },
+          `Вы просили напомнить: ${medicationTitle(course)}`,
+          doseBody(course, time.scheduledMinutes, true),
+          until,
+        ),
+    };
+  }
+
+  /** Rejects when the event could not be saved, so the screen takes the mark back. */
+  async function handleEvent(event: MedicationEvent, undone?: MedicationEvent) {
+    try {
+      await recordWithReminders({
+        event,
+        ...reminderChange(event, undone),
+        record: () => repository.appendMedicationEvent(event),
+        loadState: loadReminderState,
+      });
+    } catch (error) {
       setStorageError(true);
+      throw error;
     }
+    setStorageError(false);
+    await reloadData().catch(() => setStorageError(true));
+    if (api.getSession()) void performSync();
   }
 
   async function handleRequestNotificationPermission() {
@@ -407,7 +459,7 @@ function PoraApp({
       const capability = await requestNotificationPermission();
       setNotificationCapability(capability);
       if (capability.permission === 'granted') {
-        await reconcileNotificationSchedule(courses, { events: storedEvents, repeatMinutes });
+        await reconcileNotificationSchedule(loadReminderState);
         return;
       }
       void Linking.openSettings();
@@ -422,7 +474,7 @@ function PoraApp({
   }
 
   async function handleSaveCourse(input: NewMedicationCourseInput) {
-    if (editingCourse) await repository.updateCourse(editingCourse.id, input);
+    if (editingCourse) await repository.updateCourse(editingCourse.id, input, editingCourse);
     else await repository.createCourse(input);
     await reloadData();
     if (api.getSession()) void performSync();
@@ -431,8 +483,9 @@ function PoraApp({
     setEditingCourse(undefined);
   }
 
-  function openCourseEditor(course?: MedicationCourse) {
+  function openCourseEditor(course?: MedicationCourse, field?: 'stock') {
     setEditingCourse(course);
+    setEditingStock(field === 'stock');
     setActiveScreen('course');
   }
 
@@ -476,11 +529,23 @@ function PoraApp({
   async function changeRepeatMinutes(value: number | null) {
     setRepeatMinutes(value);
     await repository.setSetting('repeatMinutes', value === null ? '0' : String(value));
+    await reconcileNotificationSchedule(loadReminderState).catch(() => undefined);
   }
 
   async function changeThemePreference(value: ThemePreference) {
     onChangeThemePreference(value);
     await repository.setSetting('themePreference', value);
+  }
+
+  function rememberRatingOffer() {
+    setRatingAsked(true);
+    void repository.setSetting('ratingAsked', new Date().toISOString()).catch(() => undefined);
+  }
+
+  function rateApp() {
+    openStorePage().catch(() =>
+      Alert.alert('Не удалось открыть RuStore', 'Найдите «Пора» в RuStore по названию.'),
+    );
   }
 
   async function exportHistory() {
@@ -616,6 +681,7 @@ function PoraApp({
         exactAlarmsAllowed={notificationCapability.exactAlarmsAllowed}
         ignoringBatteryOptimizations={notificationCapability.ignoringBatteryOptimizations}
         notificationStatus={notificationCapability.permission}
+        onAddWidget={canAddWidget() ? addWidget : undefined}
         onBack={() => setActiveScreen('tabs')}
         onChangeRepeatMinutes={(value) => void changeRepeatMinutes(value)}
         onChangeThemePreference={(value) => void changeThemePreference(value)}
@@ -637,6 +703,7 @@ function PoraApp({
     return (
       <CatalogMedicationScreen
         course={editingCourse}
+        focusStock={editingStock}
         onCancel={() => {
           setEditingCourse(undefined);
           setActiveScreen('tabs');
@@ -659,7 +726,16 @@ function PoraApp({
           onEvent={handleEvent}
           onOpenCabinet={() => setActiveTab('cabinet')}
           onOpenSettings={() => setActiveScreen('settings')}
+          onRate={rateApp}
+          onRatingOffered={rememberRatingOffer}
           plan={plan}
+          ratingDue={
+            Platform.OS === 'android' &&
+            !ratingAsked &&
+            // Until reminders are allowed, the card about that takes the place of the question.
+            notificationCapability.permission === 'granted' &&
+            isRatingDue(courses, storedEvents, new Date())
+          }
           remindersOff={capabilityChecked && notificationCapability.permission !== 'granted'}
         />
       ) : activeTab === 'cabinet' ? (

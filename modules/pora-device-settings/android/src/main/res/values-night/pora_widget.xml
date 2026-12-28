@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <color name="pora_widget_surface">#12141A</color>
+  <color name="pora_widget_line">#1CFFFFFF</color>
+  <color name="pora_widget_ink">#F5F6F8</color>
+  <color name="pora_widget_muted">#8E95A3</color>
+  <color name="pora_widget_primary">#F5F6F8</color>
+  <color name="pora_widget_on_primary">#08090C</color>
+  <color name="pora_widget_quiet">#1D2029</color>
+  <color name="pora_widget_due">#F5A524</color>
+  <color name="pora_widget_overdue">#FF5A36</color>
+  <color name="pora_widget_ahead">#646B78</color>
+  <color name="pora_widget_done">#2DD4A8</color>
+</resources>

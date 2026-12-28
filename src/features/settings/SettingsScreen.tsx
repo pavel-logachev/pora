@@ -29,6 +29,8 @@ export interface SettingsScreenProps {
   /** Missing in the offline edition: there is no account at all. */
   onOpenAccount?: () => void;
   onConfigureNotifications: () => void;
+  /** Puts the widget on the home screen. Missing where the launcher does not allow it. */
+  onAddWidget?: () => void;
   /** Sends a test reminder in a few seconds. */
   onTestNotification?: () => void;
   onExport: () => void;
@@ -84,6 +86,7 @@ export function SettingsScreen({
   themePreference = 'system',
   onChangeThemePreference,
   appVersion = defaultAppVersion,
+  onAddWidget,
   onBack,
   onOpenAccount,
   onConfigureNotifications,
@@ -181,6 +184,15 @@ export function SettingsScreen({
               onPress={onTestNotification}
               title="Проверить напоминание"
               value="Пробное уведомление через 5 секунд"
+            />
+          ) : null}
+          {onAddWidget ? (
+            <Row
+              accessibilityLabel="Добавить виджет на главный экран"
+              icon="widgets-outline"
+              onPress={onAddWidget}
+              title="Виджет на главном экране"
+              value="Ближайший прием и отметка в одно касание"
             />
           ) : null}
           {onChangeRepeatMinutes ? (

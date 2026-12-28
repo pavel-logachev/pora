@@ -1,58 +1,13 @@
-import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import type { SQLiteDatabase } from 'expo-sqlite';
+import { DatabaseSync } from 'node:sqlite';
 
 import { migrateDatabase } from './database';
+import { openNodeSqlite } from '../testing/nodeSqlite';
 import { createSqliteAppRepository } from './sqliteAppRepository';
-
-class NodeSqliteAdapter {
-  constructor(private readonly database: DatabaseSync) {}
-
-  async execAsync(source: string) {
-    this.database.exec(source);
-  }
-
-  async runAsync(source: string, ...params: unknown[]) {
-    const result = this.prepare(source).run(...this.bindable(params));
-    return {
-      changes: Number(result.changes),
-      lastInsertRowId: Number(result.lastInsertRowid),
-    };
-  }
-
-  async getFirstAsync<T>(source: string, ...params: unknown[]): Promise<T | null> {
-    return (this.prepare(source).get(...this.bindable(params)) as T | undefined) ?? null;
-  }
-
-  async getAllAsync<T>(source: string, ...params: unknown[]): Promise<T[]> {
-    return this.prepare(source).all(...this.bindable(params)) as T[];
-  }
-
-  async withTransactionAsync(task: () => Promise<void>) {
-    this.database.exec('BEGIN');
-    try {
-      await task();
-      this.database.exec('COMMIT');
-    } catch (error) {
-      this.database.exec('ROLLBACK');
-      throw error;
-    }
-  }
-
-  private prepare(source: string): StatementSync {
-    return this.database.prepare(source);
-  }
-
-  private bindable(values: unknown[]) {
-    return values as Array<string | number | bigint | null | Uint8Array>;
-  }
-}
 
 describe('SQLite app repository', () => {
   it('persists courses and intake events and exposes an idempotent sync outbox', async () => {
     const nativeDatabase = new DatabaseSync(':memory:');
-    const database = new NodeSqliteAdapter(
-      nativeDatabase,
-    ) as unknown as SQLiteDatabase;
+    const database = openNodeSqlite(nativeDatabase);
     await migrateDatabase(database);
 
     let id = 0;
@@ -174,7 +129,7 @@ describe('SQLite app repository', () => {
 
   it('restores the stock on undo and records «as needed» intakes and schedules', async () => {
     const nativeDatabase = new DatabaseSync(':memory:');
-    const database = new NodeSqliteAdapter(nativeDatabase) as unknown as SQLiteDatabase;
+    const database = openNodeSqlite(nativeDatabase);
     await migrateDatabase(database);
     let id = 0;
     const repository = createSqliteAppRepository(database, {
@@ -266,5 +221,82 @@ describe('SQLite app repository', () => {
     expect(await repository.getSetting('repeatMinutes')).toBe('15');
 
     nativeDatabase.close();
+  });
+
+  it('never returns more to the stock than an intake has taken off', async () => {
+    const nativeDatabase = new DatabaseSync(':memory:');
+    const database = openNodeSqlite(nativeDatabase);
+    await migrateDatabase(database);
+    let id = 0;
+    const repository = createSqliteAppRepository(database, { createId: () => `id-${++id}` });
+    const stockAround = async (stockQuantity: number, dose: string) => {
+      const course = await repository.createCourse({
+        medicationName: 'Золофт',
+        dose,
+        startDay: '2026-07-27',
+        endDay: null,
+        scheduledMinutes: [540],
+        stockQuantity,
+        stockUnit: 'таблеток',
+        lowStockThreshold: null,
+      });
+      const left = async () =>
+        (await repository.listCourses()).find(({ id }) => id === course.id)?.stockQuantity;
+      const seen: unknown[] = [];
+      await repository.appendMedicationEvent({
+        id: `taken-${course.id}`,
+        type: 'taken',
+        doseId: course.scheduledTimes[0].id,
+        dayKey: '2026-07-28',
+        recordedAt: '2026-07-28T06:01:00.000Z',
+      });
+      seen.push(await left());
+      await repository.appendMedicationEvent({
+        id: `undone-${course.id}`,
+        type: 'undone',
+        targetEventId: `taken-${course.id}`,
+        dayKey: '2026-07-28',
+        recordedAt: '2026-07-28T06:02:00.000Z',
+      });
+      return [...seen, await left()];
+    };
+    expect(await stockAround(0, '1 таблетка')).toEqual([0, 0]);
+    expect(await stockAround(1, '2 таблетки')).toEqual([0, 1]);
+    expect(await stockAround(10, '⅓ таблетки')).toEqual([9.67, 10]);
+    expect(await stockAround(0.3, '½ таблетки')).toEqual([0, 0.3]);
+    nativeDatabase.close();
+  });
+
+  it('reads the reminder state between writes, never halfway through one', async () => {
+    const database = openNodeSqlite();
+    await migrateDatabase(database);
+    let id = 0;
+    const repository = createSqliteAppRepository(database, { createId: () => `id-${++id}` });
+    const course = await repository.createCourse({
+      medicationName: 'Золофт',
+      dose: '1 таблетка',
+      startDay: '2026-12-20',
+      endDay: null,
+      scheduledMinutes: [540],
+      stockQuantity: 10,
+      stockUnit: 'таблеток',
+      lowStockThreshold: 3,
+    });
+    // Taking a dose changes the stock, which rewrites the course and its times.
+    const taking = repository.appendMedicationEvent({
+      id: 'taken',
+      type: 'taken',
+      doseId: course.scheduledTimes[0].id,
+      dayKey: '2026-12-28',
+      recordedAt: '2026-12-28T06:01:00.000Z',
+    });
+    const state = await repository.loadReminderState();
+    await taking;
+    expect(state.courses[0]).toMatchObject({
+      scheduledTimes: course.scheduledTimes,
+      stockQuantity: 9,
+    });
+    expect(state.events.map(({ id: eventId }) => eventId)).toEqual(['taken']);
+    expect(state.repeatMinutes).toBeNull();
   });
 });

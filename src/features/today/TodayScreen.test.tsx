@@ -1,6 +1,7 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
 
+import { projectPlanFromCourses, type MedicationCourse } from '../../domain/medicationCourse';
 import type { MedicationEvent, MedicationPlanItem } from '../../domain/medicationDay';
 import { TodayScreen } from './TodayScreen';
 
@@ -172,8 +173,74 @@ describe('TodayScreen', () => {
     );
 
     expect(view.getAllByText('Просрочено').length).toBeGreaterThan(0);
-    expect(view.getByRole('button', { name: 'Отметить прием 07:30' })).toBeTruthy();
+    // The last of the two missed ones, as on the widget. The other one is in the list.
+    expect(view.getByRole('button', { name: 'Отметить прием 09:00' })).toBeTruthy();
+    expect(view.getByRole('button', { name: '07:30, Витамин D3, Просрочено' })).toBeTruthy();
     expect(view.queryByText('Пора принять, до 08:00')).toBeNull();
+  });
+
+  it('offers what is due now, not what was postponed to later', async () => {
+    const onEvent = jest.fn();
+    const doses = [plan[1], { ...plan[2], scheduledMinutes: 9 * 60 }];
+    const later: MedicationEvent = {
+      id: 'later',
+      type: 'postponed',
+      doseId: 'telmisartan-0900',
+      dayKey: '2026-07-28',
+      recordedAt: new Date('2026-07-28T09:00:00').toISOString(),
+      minutes: 60,
+    };
+    const view = await render(
+      <TodayScreen
+        plan={doses}
+        initialEvents={[later]}
+        now={() => new Date('2026-07-28T09:20:00')}
+        onEvent={onEvent}
+      />,
+    );
+    await fireEvent.press(view.getByRole('button', { name: 'Отметить прием 09:00' }));
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ doseId: 'magnesium-2100' }));
+    // The postponed one is next, and it is not offered in one touch before its time.
+    expect(view.getByText('Отложено · 10:00')).toBeTruthy();
+    expect(view.queryByRole('button', { name: /^Отметить прием/ })).toBeNull();
+  });
+
+  it('keeps a late dose of yesterday on the card after midnight and marks it for its own day', async () => {
+    const onEvent = jest.fn();
+    const course: MedicationCourse = {
+      id: 'c',
+      medicationId: 'm',
+      medicationName: 'Мелатонин',
+      strength: '3 мг',
+      dose: '1 таблетка',
+      startDay: '2026-07-01',
+      endDay: null,
+      isPaused: false,
+      scheduledTimes: [{ id: 'night', scheduledMinutes: 23 * 60 + 50 }],
+      stockQuantity: null,
+      stockUnit: null,
+      lowStockThreshold: null,
+      createdAt: '2026-07-01T06:00:00.000Z',
+      updatedAt: '2026-07-01T06:00:00.000Z',
+    };
+    const view = await render(
+      <TodayScreen
+        courses={[course]}
+        plan={projectPlanFromCourses([course], '2026-07-29')}
+        now={() => new Date('2026-07-29T00:10:00')}
+        onEvent={onEvent}
+      />,
+    );
+    expect(view.getByText('Сейчас · до 00:20')).toBeTruthy();
+    // The list is today's: tonight's dose is still ahead.
+    expect(view.getByRole('button', { name: '23:50, Мелатонин 3 мг, Ожидается' })).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: 'Отметить прием 23:50' }));
+    expect(onEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'taken', doseId: 'night', dayKey: '2026-07-28' }),
+    );
+    expect(view.getByText('Следующий прием')).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: 'Отменить последнее действие' }));
+    expect(view.getByText('Сейчас · до 00:20')).toBeTruthy();
   });
 
   it('labels a future intake as next before its current window', async () => {
@@ -207,5 +274,44 @@ describe('TodayScreen', () => {
 
     await fireEvent.press(view.getByRole('button', { name: 'Да, отметить прием' }));
     expect(view.getAllByText('Ожидается')).toHaveLength(1);
+  });
+
+  it('undoes the mark of the day it was made on, even right after midnight', async () => {
+    let time = new Date('2026-07-28T23:59:58');
+    const onEvent = jest.fn();
+    const screen = () => (
+      <TodayScreen plan={plan.slice(2)} courses={[]} now={() => time} onEvent={onEvent} />
+    );
+    const view = await render(screen());
+    await fireEvent.press(view.getByRole('button', { name: /^Отметить прием/ }));
+    time = new Date('2026-07-29T00:00:01');
+    await view.rerender(screen());
+    await fireEvent.press(view.getByRole('button', { name: 'Отменить последнее действие' }));
+
+    const [[taken], [undone, target]] = onEvent.mock.calls;
+    expect(undone).toMatchObject({ type: 'undone', targetEventId: taken.id, dayKey: '2026-07-28' });
+    expect(target).toEqual(taken);
+  });
+
+  it('takes the mark back when it could not be saved', async () => {
+    const view = await render(
+      <TodayScreen
+        plan={plan.slice(2)}
+        now={() => new Date('2026-07-28T21:02:00')}
+        onEvent={() => Promise.reject(new Error('disk is full'))}
+      />,
+    );
+    await fireEvent.press(view.getByRole('button', { name: /^Отметить прием/ }));
+    expect(view.queryByText('Принято')).toBeNull();
+    expect(view.queryByText('Прием отмечен')).toBeNull();
+    expect(view.getByRole('button', { name: /^Отметить прием/ })).toBeTruthy();
+  });
+
+  it('sums up a day with a single dose in plain words', async () => {
+    const view = await render(
+      <TodayScreen plan={plan.slice(2)} now={() => new Date('2026-07-28T21:02:00')} />,
+    );
+    await fireEvent.press(view.getByRole('button', { name: /^Отметить прием/ }));
+    expect(view.getByText('Прием отмечен.')).toBeTruthy();
   });
 });

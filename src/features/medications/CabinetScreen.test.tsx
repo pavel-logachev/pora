@@ -73,4 +73,41 @@ describe('CabinetScreen', () => {
 
     expect(onChangeStock).toHaveBeenCalledWith(course, 34);
   });
+
+  it('adds a new pack to what is left now, not to what was left when the sheet opened', async () => {
+    const onChangeStock = jest.fn();
+    const screen = (stockQuantity: number) => (
+      <CabinetScreen
+        courses={[{ ...course, stockQuantity }]}
+        onAdd={jest.fn()}
+        onChangeStock={onChangeStock}
+        onDelete={jest.fn()}
+        onEdit={jest.fn()}
+        onTogglePause={jest.fn()}
+      />
+    );
+    const view = await render(screen(4));
+    await fireEvent.press(view.getByRole('button', { name: 'Пополнить остаток Телмисартан' }));
+    // An intake is marked on the widget meanwhile.
+    await view.rerender(screen(3));
+    await fireEvent.press(view.getByRole('button', { name: 'Добавить 30' }));
+    expect(onChangeStock).toHaveBeenCalledWith(expect.objectContaining({ id: course.id }), 33);
+  });
+
+  it('opens the course on the stock when there is none yet', async () => {
+    const onEdit = jest.fn();
+    const unknown = { ...course, stockQuantity: null };
+    const view = await render(
+      <CabinetScreen
+        courses={[unknown]}
+        onAdd={jest.fn()}
+        onChangeStock={jest.fn()}
+        onDelete={jest.fn()}
+        onEdit={onEdit}
+        onTogglePause={jest.fn()}
+      />,
+    );
+    await fireEvent.press(view.getByRole('button', { name: 'Указать остаток Телмисартан' }));
+    expect(onEdit).toHaveBeenCalledWith(unknown, 'stock');
+  });
 });

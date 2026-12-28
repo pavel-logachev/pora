@@ -10,8 +10,19 @@ import {
   notificationActionSkipped,
   notificationActionTaken,
 } from './notificationConstants';
-import type { MedicationEvent } from '../domain/medicationDay';
-import { notificationJobSignature, type MedicationNotificationJob } from './notificationPlan';
+import { answeredDoseIds, type MedicationEvent } from '../domain/medicationDay';
+import { notificationResponseToAction, type NotificationResponseLike } from './notificationActions';
+import {
+  currentAnswers,
+  doseDayNotificationIds,
+  notificationData,
+  notificationJobSignature,
+  reminderDayKey,
+  type DoseAnswer,
+  type MedicationNotificationData,
+  type MedicationNotificationJob,
+} from './notificationPlan';
+import { widgetSchedule } from './widgetSchedule';
 import {
   reconcileMedicationNotifications,
   type NotificationSchedulerAdapter,
@@ -28,18 +39,6 @@ export interface NotificationCapability {
   ignoringBatteryOptimizations: boolean;
 }
 
-export interface MedicationNotificationData extends Record<string, unknown> {
-  source: 'pora-medication-reminder';
-  courseId: string;
-  doseId: string;
-  scheduledMinutes: number;
-  scheduledDayKey?: string;
-  /** `stock` reminders have no intake buttons. Missing in reminders scheduled by 1.x. */
-  kind?: 'dose' | 'repeat' | 'stock';
-  /** Fingerprint of trigger + copy so reconciliation leaves unchanged alarms untouched. */
-  planSig?: string;
-}
-
 /** Brand accent used for the notification icon tint and LED. */
 export const notificationAccent = '#0F6B58';
 
@@ -47,18 +46,6 @@ function permissionState(status: string): NotificationPermissionState {
   if (status === 'granted') return 'granted';
   if (status === 'denied') return 'denied';
   return 'not-determined';
-}
-
-function contentData(job: MedicationNotificationJob): MedicationNotificationData {
-  return {
-    source: 'pora-medication-reminder',
-    courseId: job.courseId,
-    doseId: job.doseId,
-    scheduledMinutes: job.scheduledMinutes,
-    ...(job.scheduledDayKey ? { scheduledDayKey: job.scheduledDayKey } : {}),
-    kind: job.kind,
-    planSig: notificationJobSignature(job),
-  };
 }
 
 const expoNotificationAdapter: NotificationSchedulerAdapter = {
@@ -108,7 +95,7 @@ const expoNotificationAdapter: NotificationSchedulerAdapter = {
       content: {
         title: job.title,
         body: job.body,
-        data: contentData(job),
+        data: notificationData(job),
         sound: 'default',
         color: notificationAccent,
         priority: Notifications.AndroidNotificationPriority.MAX,
@@ -121,7 +108,18 @@ const expoNotificationAdapter: NotificationSchedulerAdapter = {
   },
 };
 
-export async function initializeNotificationSystem() {
+let initialization: Promise<void> | undefined;
+
+/** Sets up the handler, the channel and the buttons once per process: every later call is free. */
+export function initializeNotificationSystem(): Promise<void> {
+  initialization ??= setUpNotificationSystem().catch((error: unknown) => {
+    initialization = undefined;
+    throw error;
+  });
+  return initialization;
+}
+
+async function setUpNotificationSystem() {
   if (Platform.OS === 'web') return;
 
   Notifications.setNotificationHandler({
@@ -211,53 +209,171 @@ export async function requestNotificationPermission() {
   return getNotificationCapability();
 }
 
-export interface ReconcileOptions {
-  events?: MedicationEvent[];
-  repeatMinutes?: number | null;
+/** What the schedule is built from, as stored on the phone. */
+export interface ReminderState {
+  courses: MedicationCourse[];
+  events: MedicationEvent[];
+  repeatMinutes: number | null;
 }
-
-let reconcileQueue: Promise<number> = Promise.resolve(0);
-let reconcileGeneration = 0;
 
 /**
- * Rebuilds the schedule. Runs one at a time and only the latest request is applied: two
- * overlapping runs would each cancel and re-add jobs, and a run with older events could
- * bring back repeats for a dose that was just snoozed or taken.
+ * An answer on its way to the database. Android stores it before the press is even shown as done: from the
+ * app and from the widget it carries the event itself, from a reminder button the raw press.
  */
-export function reconcileNotificationSchedule(
-  courses: MedicationCourse[],
-  options: ReconcileOptions = {},
-  now?: Date,
-): Promise<number> {
-  if (Platform.OS === 'web') return Promise.resolve(0);
-  const generation = ++reconcileGeneration;
-  reconcileQueue = reconcileQueue
-    .catch(() => 0)
-    .then(async () => {
-      if (generation !== reconcileGeneration) return 0;
-      await initializeNotificationSystem();
-      const capability = await getNotificationCapability();
-      if (capability.permission !== 'granted') return 0;
-      return reconcileMedicationNotifications(
-        expoNotificationAdapter,
-        courses,
-        now ?? new Date(),
-        options,
-      );
-    });
-  return reconcileQueue;
+interface PendingAnswer extends DoseAnswer {
+  id: string;
+  event?: MedicationEvent;
+  response?: NotificationResponseLike;
+  pressedAt?: number;
 }
 
-/** Removes reminders for a dose that is already answered from the notification shade. */
-export async function dismissPresentedDoseNotifications(doseId: string, dayKey?: string) {
+function pendingAnswers(): PendingAnswer[] {
+  return JSON.parse(PoraDeviceSettings.pendingAnswers()) as PendingAnswer[];
+}
+
+let reconcileQueue: Promise<unknown> = Promise.resolve();
+let latestRequest = 0;
+let latestAction = 0;
+/** Pending answers that have reached the database: the next rebuild replaces them with what it reads there. */
+const recordedAnswers = new Set<string>();
+
+/**
+ * Rebuilds the schedule from storage. Runs one at a time, and requests that pile up collapse into the last
+ * one. The state is read when the run starts, not when it is requested: a run that carried an older
+ * snapshot could bring back repeats for a dose that has been taken since.
+ */
+export function reconcileNotificationSchedule(
+  loadState: () => Promise<ReminderState>,
+): Promise<number> {
+  if (Platform.OS === 'web') return Promise.resolve(0);
+  const request = ++latestRequest;
+  const run = reconcileQueue
+    .catch(() => undefined)
+    .then(async () => {
+      if (request !== latestRequest) return 0;
+      const action = latestAction;
+      const isCurrent = () => action === latestAction;
+      const recorded = [...recordedAnswers];
+      const { courses, ...options } = await loadState();
+      if (isCurrent()) settleAnswers(recorded, courses, options.events);
+      await initializeNotificationSystem();
+      const { status } = await Notifications.getPermissionsAsync();
+      if (status !== 'granted') return 0;
+      const shadeCleared = dismissAnsweredNotifications(options.events).catch(() => undefined);
+      try {
+        return await reconcileMedicationNotifications(expoNotificationAdapter, courses, new Date(), {
+          ...options,
+          isCurrent,
+        });
+      } finally {
+        await shadeCleared;
+      }
+    });
+  reconcileQueue = run;
+  return run;
+}
+
+/** Hands Android the schedule and the answers from the database, drops the pending ones they already include. */
+function settleAnswers(recorded: string[], courses: MedicationCourse[], events: MedicationEvent[]) {
+  const stored = new Set([...recorded, ...events.map(({ id }) => id)]);
+  const settled = pendingAnswers().flatMap(({ id }) => (stored.has(id) ? [id] : []));
+  PoraDeviceSettings.setWidgetSchedule(JSON.stringify(widgetSchedule(courses)));
+  PoraDeviceSettings.settleAnswers(settled, JSON.stringify(currentAnswers(courses, events)));
+  for (const id of recorded) recordedAnswers.delete(id);
+}
+
+/**
+ * Records an intake action together with what it means for the reminders. The answer is on disk before this
+ * function first yields, so before the screen shows it. Whatever happens to the app next, Android does not
+ * remind about an answered dose, and the event itself is picked up by `recoverPendingAnswers`.
+ *
+ * `applyNow` changes the alarms next to the database write, the full reconcile follows both.
+ */
+export async function recordWithReminders({
+  event,
+  answer,
+  applyNow,
+  record,
+  loadState,
+}: {
+  event: MedicationEvent;
+  answer: DoseAnswer;
+  applyNow?: () => Promise<unknown>;
+  record: () => Promise<void>;
+  loadState: () => Promise<ReminderState>;
+}): Promise<void> {
+  if (Platform.OS === 'web') return record();
+  latestAction += 1;
+  PoraDeviceSettings.rememberAnswer(
+    JSON.stringify({ ...answer, id: event.id, event } satisfies PendingAnswer),
+  );
+  const applied = applyNow?.();
+  const recorded = settleWhenRecorded(event.id, record);
+  reconcileQueue = Promise.allSettled([reconcileQueue, applied, recorded]);
+  // Also after a failed write: the alarms then go back to what is actually stored.
+  void reconcileNotificationSchedule(loadState).catch(() => undefined);
+  await recorded;
+}
+
+/** A failed write takes the answer back at once: the dose is not marked, so it has to remind. */
+async function settleWhenRecorded(id: string, record: () => Promise<void>) {
+  try {
+    await record();
+    recordedAnswers.add(id);
+  } catch (error) {
+    PoraDeviceSettings.settleAnswers([id], null);
+    throw error;
+  }
+}
+
+/**
+ * Records the answers given outside the app, on the widget or on a reminder, and the ones a closed app has left
+ * between the press and the database. Returns how many there were.
+ */
+export async function recoverPendingAnswers(
+  record: (event: MedicationEvent) => Promise<void>,
+): Promise<number> {
+  if (Platform.OS === 'web') return 0;
+  // One that is recorded already only waits for the next rebuild. Recorded again after an undo it would come back.
+  const waiting = pendingAnswers().filter(({ id }) => !recordedAnswers.has(id));
+  const results = await Promise.allSettled(
+    waiting.map(({ id, event, response, pressedAt }) => {
+      const answered =
+        event ??
+        (response && notificationResponseToAction(response, new Date(pressedAt ?? Date.now()))?.event);
+      return settleWhenRecorded(id, async () => {
+        if (answered) await record(answered);
+      });
+    }),
+  );
+  const failed = results.find(({ status }) => status === 'rejected');
+  if (failed?.status === 'rejected') throw failed.reason;
+  return waiting.length;
+}
+
+/** Cancels everything still planned for one dose of one day. */
+export async function cancelDoseReminders(courseId: string, doseId: string, dayKey: string) {
   if (Platform.OS === 'web') return;
+  // Every call is waited for: a late cancel would take away a repeat that an undo has just brought back.
+  await Promise.allSettled(
+    doseDayNotificationIds(courseId, doseId, dayKey).map((identifier) =>
+      Notifications.cancelScheduledNotificationAsync(identifier),
+    ),
+  );
+}
+
+/** Clears reminders of doses that are already answered from the notification shade. */
+async function dismissAnsweredNotifications(events: MedicationEvent[]) {
   const presented = await Notifications.getPresentedNotificationsAsync();
   await Promise.all(
     presented
-      .filter(({ request }) => {
+      .filter(({ date, request }) => {
         const data = request.content.data as Record<string, unknown> | undefined;
-        if (data?.source !== 'pora-medication-reminder' || data.doseId !== doseId) return false;
-        return !dayKey || !data.scheduledDayKey || data.scheduledDayKey === dayKey;
+        return (
+          data?.source === 'pora-medication-reminder' &&
+          typeof data.doseId === 'string' &&
+          answeredDoseIds(events, reminderDayKey(data, new Date(date))).has(data.doseId)
+        );
       })
       .map(({ request }) => Notifications.dismissNotificationAsync(request.identifier)),
   );
@@ -286,28 +402,23 @@ export async function scheduleSnoozeNotification(
       trigger: { kind: 'date', date },
     }),
   };
-  await (reconcileQueue = reconcileQueue
-    .catch(() => 0)
-    .then(async () => {
-      await Notifications.scheduleNotificationAsync({
-        identifier,
-        content: {
-          title,
-          body,
-          data: enriched,
-          sound: 'default',
-          color: notificationAccent,
-          priority: Notifications.AndroidNotificationPriority.MAX,
-          categoryIdentifier: medicationNotificationCategory,
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date,
-          channelId: medicationNotificationChannel,
-        },
-      });
-      return 1;
-    }));
+  await Notifications.scheduleNotificationAsync({
+    identifier,
+    content: {
+      title,
+      body,
+      data: enriched,
+      sound: 'default',
+      color: notificationAccent,
+      priority: Notifications.AndroidNotificationPriority.MAX,
+      categoryIdentifier: medicationNotificationCategory,
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      date,
+      channelId: medicationNotificationChannel,
+    },
+  });
 }
 
 /** Sends a harmless reminder in a few seconds so the person can hear and see what a real one looks like. */
@@ -339,6 +450,15 @@ export function openBatteryOptimizationSettings() {
   if (Platform.OS === 'android') {
     PoraDeviceSettings.openBatteryOptimizationSettings();
   }
+}
+
+/** Whether the phone can put the widget on the home screen from here. */
+export function canAddWidget() {
+  return Platform.OS === 'android' && PoraDeviceSettings.canPinWidget();
+}
+
+export function addWidget() {
+  if (Platform.OS === 'android') PoraDeviceSettings.pinWidget();
 }
 
 export { Notifications };

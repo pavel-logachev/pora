@@ -1,14 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
-import { shiftDay, summarizeAdherence, summarizeDay, type DayMark } from '../../domain/adherence';
+import { summarizeAdherence, summarizeDay, type DayMark } from '../../domain/adherence';
 import {
   courseSchedule,
   projectPlanFromCourses,
   type MedicationCourse,
 } from '../../domain/medicationCourse';
 import { projectMedicationDay, type MedicationEvent } from '../../domain/medicationDay';
-import { toLocalDayKey } from '../../domain/localDay';
+import { shiftDay, toLocalDayKey } from '../../domain/localDay';
 import { pluralForm } from '../../domain/stock';
 import { ActionSheet } from '../../ui/ActionSheet';
 import { PoraIcon } from '../../ui/PoraIcon';

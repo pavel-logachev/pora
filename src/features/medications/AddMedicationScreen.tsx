@@ -35,7 +35,7 @@ import {
   normalizeSchedule,
   type CourseSchedule,
 } from '../../domain/courseSchedule';
-import { formatDays, stockDaysLeft } from '../../domain/stock';
+import { formatDays, formatQuantity, stockDaysLeft } from '../../domain/stock';
 import { toLocalDayKey } from '../../domain/localDay';
 import { ActionSheet } from '../../ui/ActionSheet';
 import { PoraIcon } from '../../ui/PoraIcon';
@@ -50,6 +50,8 @@ export interface AddMedicationScreenProps {
   /** Whether the bundled ЕСКЛП directory is usable. Without it the form is a plain form. */
   catalogInitializationState?: CatalogInitializationState;
   searchCatalog?: SearchCatalog;
+  /** The person came to say how much is left: the form opens on that field. */
+  focusStock?: boolean;
   onCancel: () => void;
   onSave: (input: NewMedicationCourseInput) => Promise<void> | void;
 }
@@ -62,6 +64,7 @@ interface FieldProps {
   placeholder: string;
   keyboardType?: 'default' | 'decimal-pad' | 'numbers-and-punctuation';
   helper?: string;
+  autoFocus?: boolean;
 }
 
 type PickerTarget =
@@ -146,8 +149,14 @@ function optionalNumber(value: string, label: string): number | null {
   const normalized = value.trim().replace(',', '.');
   if (!normalized) return null;
   const number = Number(normalized);
-  if (!Number.isFinite(number)) throw new Error(`Проверьте поле «${label}»`);
+  if (!Number.isFinite(number) || number < 0) throw new Error(`Проверьте поле «${label}»`);
   return number;
+}
+
+/** «2 капсулы», or the text as it is while it is not a number yet. */
+function quantityText(value: string, unit: string) {
+  const quantity = Number(value.trim().replace(',', '.'));
+  return Number.isFinite(quantity) ? formatQuantity(quantity, unit) : value.trim();
 }
 
 function referenceOf(course: MedicationCourse | undefined): SelectedMedicine | undefined {
@@ -162,6 +171,35 @@ function referenceOf(course: MedicationCourse | undefined): SelectedMedicine | u
     ...(course.registrationNumber ? { registrationNumber: course.registrationNumber } : {}),
     ...(course.manufacturer ? { manufacturer: course.manufacturer } : {}),
   };
+}
+
+const defaultStockUnit = 'таблеток';
+
+/** What the directory entry itself puts into the form, next to the name. */
+function fieldsOf({ dosage, form }: { dosage?: string; form?: string }) {
+  return {
+    strength: dosage ?? '',
+    dose: suggestedDoseForForm(form ?? '') ?? '',
+    unit: stockUnitForForm(form ?? '') ?? defaultStockUnit,
+  };
+}
+
+function strengthHelper(form = '') {
+  switch (shortForm(form)) {
+    case '':
+    case 'таблетки':
+      return 'Сколько вещества в одной таблетке, как на упаковке';
+    case 'капсулы':
+      return 'Сколько вещества в одной капсуле, как на упаковке';
+    default:
+      return 'Как на упаковке';
+  }
+}
+
+function hasExtras(course: MedicationCourse) {
+  return Boolean(
+    course.foodRelation || course.schedule || course.endDay || course.stockQuantity !== null,
+  );
 }
 
 type ScheduleChoiceId = 'daily' | 'weekdays' | 'everyOther' | 'interval' | 'cycle' | 'asNeeded';
@@ -250,6 +288,7 @@ function Field({
   placeholder,
   keyboardType = 'default',
   helper,
+  autoFocus,
 }: FieldProps) {
   const theme = useTheme();
   const styles = useStyles(createStyles);
@@ -259,6 +298,7 @@ function Field({
       <TextInput
         accessibilityLabel={accessibilityLabel}
         autoCorrect={false}
+        autoFocus={autoFocus}
         keyboardType={keyboardType}
         onChangeText={onChangeText}
         placeholder={placeholder}
@@ -282,6 +322,7 @@ export function AddMedicationScreen({
   now = () => new Date(),
   catalogInitializationState = 'unavailable',
   searchCatalog,
+  focusStock = false,
   onCancel,
   onSave,
 }: AddMedicationScreenProps) {
@@ -296,12 +337,18 @@ export function AddMedicationScreen({
   const [dose, setDose] = useState(course?.dose ?? '');
   const [foodRelation, setFoodRelation] = useState(course?.foodRelation ?? '');
   const [selected, setSelected] = useState<SelectedMedicine | undefined>(() => referenceOf(course));
+  /** What the form has filled in for the medicine chosen last. It goes when another one is chosen. */
+  const filled = useRef(fieldsOf({ dosage: selected && strength, form: selected?.form }));
   const [suggestions, setSuggestions] = useState<MedicationCatalogItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const searchSequence = useRef(0);
   const scrollRef = useRef<ScrollView>(null);
-  const scheduleY = useRef(0);
+  const timesY = useRef(0);
+  // Карточка, которой касаются, стоит на месте, даже если соседняя сверху стала короче или выше.
+  const [touchedCard, setTouchedCard] = useState(0);
+  const moreY = useRef(0);
+  const stockY = useRef(0);
   const [times, setTimes] = useState<string[]>(() =>
     course
       ? course.scheduledTimes.map(({ scheduledMinutes }) => minutesToTime(scheduledMinutes))
@@ -326,15 +373,33 @@ export function AddMedicationScreen({
       ? ''
       : String(course.stockQuantity),
   );
-  const [stockUnit, setStockUnit] = useState(course?.stockUnit ?? 'таблеток');
+  const [stockUnit, setStockUnit] = useState(course?.stockUnit ?? defaultStockUnit);
   const [lowStockThreshold, setLowStockThreshold] = useState(
     course?.lowStockThreshold === null || course?.lowStockThreshold === undefined
       ? '5'
       : String(course.lowStockThreshold),
   );
+  // A new medicine starts with what a reminder cannot do without. What is already filled in is not hidden.
+  const [moreOpen, setMoreOpen] = useState(() => focusStock || Boolean(course && hasExtras(course)));
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [pickerTarget, setPickerTarget] = useState<PickerTarget>();
+
+  useEffect(() => {
+    if (!focusStock) return;
+    const reveal = () =>
+      scrollRef.current?.scrollTo({ y: moreY.current + stockY.current - 12, animated: true });
+    // Once the form has its height, and again when the keyboard has come up over the field.
+    const timer = setTimeout(reveal, 100);
+    const shown = Keyboard.addListener('keyboardDidShow', () => {
+      shown.remove();
+      reveal();
+    });
+    return () => {
+      clearTimeout(timer);
+      shown.remove();
+    };
+  }, [focusStock]);
 
   const catalogReady = catalogInitializationState === 'ready' && Boolean(searchCatalog);
   const query = medicationName.trim();
@@ -372,16 +437,14 @@ export function AddMedicationScreen({
 
   function chooseSuggestion(item: MedicationCatalogItem) {
     setMedicationName(item.tradeName);
-    if (item.dosage) setStrength(item.dosage);
+    // What was filled in for the previous medicine gives way, what was typed by hand stays.
+    const previous = filled.current;
+    const next = fieldsOf(item);
+    filled.current = next;
+    if (next.strength || strength === previous.strength) setStrength(next.strength);
+    if (!dose.trim() || dose === previous.dose) setDose(next.dose);
+    if (!stockQuantity.trim() || stockUnit === previous.unit) setStockUnit(next.unit);
     const form = sentenceCase(item.form);
-    if (!dose.trim()) {
-      const suggestedDose = suggestedDoseForForm(item.form);
-      if (suggestedDose) setDose(suggestedDose);
-    }
-    if (!stockQuantity.trim()) {
-      const unit = stockUnitForForm(item.form);
-      if (unit) setStockUnit(unit);
-    }
     setSelected({
       ...(form ? { form } : {}),
       catalogSource: 'esklp',
@@ -529,11 +592,18 @@ export function AddMedicationScreen({
     if (saving) return;
     Keyboard.dismiss();
     setError(undefined);
+    let checkingExtras = true;
     try {
       if (scheduleKind === 'weekdays' && weekdays.length === 0) {
         throw new Error('Выберите хотя бы один день недели');
       }
       const schedule = currentSchedule();
+      const stock = {
+        stockQuantity: optionalNumber(stockQuantity, 'Сколько осталось'),
+        stockUnit,
+        lowStockThreshold: optionalNumber(lowStockThreshold, 'Напомнить купить, когда останется'),
+      };
+      checkingExtras = false;
       const input = normalizeCourseInput({
         medicationName,
         strength,
@@ -544,12 +614,7 @@ export function AddMedicationScreen({
         endDay: endDay.trim() || null,
         schedule,
         scheduledMinutes: schedule.kind === 'asNeeded' ? [] : parseTimeList(times.join(', ')),
-        stockQuantity: optionalNumber(stockQuantity, 'Остаток'),
-        stockUnit,
-        lowStockThreshold: optionalNumber(
-          lowStockThreshold,
-          'Предупредить при остатке',
-        ),
+        ...stock,
       });
       if (
         !course &&
@@ -565,12 +630,34 @@ export function AddMedicationScreen({
       setSaving(true);
       await onSave(input);
     } catch (caught) {
+      // The person has to see the field that is wrong.
+      if (checkingExtras) setMoreOpen(true);
       setError(caught instanceof Error ? caught.message : 'Не удалось сохранить курс');
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
     } finally {
       setSaving(false);
     }
   }
+
+  function toggleMore() {
+    Keyboard.dismiss();
+    setMoreOpen(!moreOpen);
+    if (!moreOpen) {
+      // The block opens below the edge of the screen: bring it up once it has its height.
+      setTimeout(() => scrollRef.current?.scrollTo({ y: moreY.current - 4, animated: true }), 50);
+    }
+  }
+
+  const moreSummary =
+    [
+      foodRelation.trim(),
+      scheduleKind === 'daily' ? '' : describeSchedule(currentSchedule()).toLowerCase(),
+      startDay > toLocalDayKey(referenceDate) ? `с ${formatDay(startDay)}` : '',
+      endDay ? `до ${formatDay(endDay)}` : '',
+      stockQuantity.trim() ? `дома ${quantityText(stockQuantity, stockUnit)}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ') || 'Связь с едой, дни приема, срок курса, остаток';
 
   const forecast = useMemo(() => {
     const quantity = Number(stockQuantity.replace(',', '.'));
@@ -614,9 +701,10 @@ export function AddMedicationScreen({
         ref={scrollRef}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
+        maintainVisibleContentPosition={{ minIndexForVisible: touchedCard }}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.card}>
+        <View onTouchStart={() => setTouchedCard(0)} style={styles.card}>
           <Field
             accessibilityLabel="Название лекарства"
             label="Название лекарства *"
@@ -711,7 +799,7 @@ export function AddMedicationScreen({
 
           <Field
             accessibilityLabel="Дозировка препарата"
-            helper="Сколько вещества в одной таблетке, как на упаковке"
+            helper={strengthHelper(selected?.form)}
             label="Дозировка"
             onChangeText={setStrength}
             placeholder="Например, 40 мг"
@@ -724,383 +812,391 @@ export function AddMedicationScreen({
             placeholder="Например, 1 таблетка"
             value={dose}
           />
-          <Field
-            accessibilityLabel="Связь с едой"
-            label="Связь с едой"
-            onChangeText={setFoodRelation}
-            placeholder="Например, после завтрака"
-            value={foodRelation}
-          />
-          <View style={styles.chips}>
-            {foodChoices.map((choice) => {
-              const active = foodRelation.trim().toLowerCase() === choice;
-              return (
-                <Pressable
-                  accessibilityLabel={`Связь с едой: ${choice}`}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  key={choice}
-                  onPress={() => setFoodRelation(active ? '' : choice)}
-                  style={({ pressed }) => [
-                    styles.chip,
-                    active && styles.chipActive,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                    {choice}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
-        <View
-          onLayout={(event) => {
-            scheduleY.current = event.nativeEvent.layout.y;
-          }}
-          style={styles.card}
-        >
-          <Text style={styles.cardTitle}>Расписание</Text>
-
-          <View style={styles.pickerGroup}>
-            <Text style={styles.label}>Как часто</Text>
-            <View style={styles.chipsTight}>
-              {scheduleChoices.map(({ id, label }) => {
-                const active = activeChoice === id;
-                return (
-                  <Pressable
-                    accessibilityLabel={`Как часто: ${label}`}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    key={id}
-                    onPress={() => chooseSchedule(id)}
-                    style={({ pressed }) => [
-                      styles.chip,
-                      active && styles.chipActive,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
-                  </Pressable>
-                );
-              })}
+          {scheduleKind === 'asNeeded' ? (
+            <View style={styles.pickerGroup}>
+              <Text style={styles.label}>Время приема</Text>
+              <Text style={styles.scheduleHint}>По необходимости, без напоминаний</Text>
             </View>
-
-            {scheduleKind === 'weekdays' ? (
-              <View style={styles.weekdayRow}>
-                {weekdayChoices.map((label, index) => {
-                  const day = index + 1;
-                  const active = weekdays.includes(day);
+          ) : (
+            <View
+              onLayout={(event) => {
+                timesY.current = event.nativeEvent.layout.y;
+              }}
+              style={styles.pickerGroup}
+            >
+              <Text style={styles.label}>Время приема</Text>
+              <View style={styles.chipsTight}>
+                {timePresets.map((preset) => {
+                  const active = times.includes(preset.time);
                   return (
                     <Pressable
-                      accessibilityLabel={`${weekdayNames[index]}${active ? ', выбран' : ''}`}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: active }}
-                      key={label}
-                      onPress={() => toggleWeekday(day)}
+                      accessibilityLabel={`Быстрый выбор: ${preset.label}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      key={preset.time}
+                      onPress={() => toggleTimePreset(preset.time)}
                       style={({ pressed }) => [
-                        styles.weekday,
-                        active && styles.weekdayActive,
+                        styles.chip,
+                        styles.presetChip,
+                        active && styles.chipActive,
                         pressed && styles.pressed,
                       ]}
                     >
-                      <Text style={[styles.weekdayText, active && styles.weekdayTextActive]}>
-                        {label}
+                      <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                        {preset.label}
                       </Text>
                     </Pressable>
                   );
                 })}
               </View>
-            ) : null}
 
-            {activeChoice === 'interval' ? (
-              <Stepper
-                label="Раз в сколько дней"
-                max={60}
-                min={3}
-                onChange={(next) => {
-                  setScheduleTouched(true);
-                  setEveryDays(next);
-                }}
-                value={everyDays}
-              />
-            ) : null}
-
-            {scheduleKind === 'cycle' ? (
-              <View style={styles.stepperGroup}>
-                <Stepper
-                  label="Дней приема"
-                  max={365}
-                  min={1}
-                  onChange={(next) => {
-                    setScheduleTouched(true);
-                    setOnDays(next);
-                  }}
-                  value={onDays}
-                />
-                <Stepper
-                  label="Дней перерыва"
-                  max={365}
-                  min={1}
-                  onChange={(next) => {
-                    setScheduleTouched(true);
-                    setOffDays(next);
-                  }}
-                  value={offDays}
-                />
+              <View style={styles.timeList}>
+                {times.map((time, index) => (
+                  <View key={`slot-${index}`} style={styles.timeRow}>
+                    <Pressable
+                      accessibilityLabel={`Выбрать время: ${time}`}
+                      accessibilityRole="button"
+                      onPress={() => setPickerTarget({ kind: 'time', index })}
+                      style={({ pressed }) => [
+                        styles.pickerButton,
+                        styles.timePickerButton,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <View style={styles.pickerIconTile}>
+                        <PoraIcon color={theme.primaryInk} name="clock-outline" size={20} />
+                      </View>
+                      <View style={styles.pickerCopy}>
+                        <Text style={styles.pickerCaption}>Прием {index + 1}</Text>
+                        <Text style={styles.timeValue}>{time}</Text>
+                      </View>
+                      <Text style={styles.changeText}>Изменить</Text>
+                    </Pressable>
+                    {times.length > 1 ? (
+                      <Pressable
+                        accessibilityLabel={`Удалить время: ${time}`}
+                        accessibilityRole="button"
+                        hitSlop={6}
+                        onPress={() => removeTime(index)}
+                        style={({ pressed }) => [
+                          styles.removeTimeButton,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <PoraIcon color={theme.danger} name="close" size={18} />
+                      </Pressable>
+                    ) : null}
+                  </View>
+                ))}
               </View>
-            ) : null}
 
-            {scheduleKind !== 'daily' ? (
-              <Text style={styles.scheduleHint}>
-                {scheduleKind === 'asNeeded'
-                  ? 'Без напоминаний. Отмечайте прием на главном экране, когда он был.'
-                  : `${describeSchedule(currentSchedule())}, отсчет от даты начала.`}
-              </Text>
-            ) : null}
-          </View>
+              <Pressable
+                accessibilityLabel="Добавить время приема"
+                accessibilityRole="button"
+                onPress={addTime}
+                style={({ pressed }) => [styles.addTimeButton, pressed && styles.pressed]}
+              >
+                <PoraIcon color={theme.primaryInk} name="plus" size={18} />
+                <Text style={styles.addTimeText}>Добавить другое время</Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
 
-          {scheduleKind !== 'asNeeded' ? (
+        <View
+          onLayout={(event) => {
+            moreY.current = event.nativeEvent.layout.y;
+          }}
+          onTouchStart={() => setTouchedCard(1)}
+          style={styles.card}
+        >
+          <Pressable
+            accessibilityHint={moreOpen ? 'Свернуть' : 'Развернуть'}
+            accessibilityLabel={`Дополнительно: ${moreSummary}`}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: moreOpen }}
+            onPress={toggleMore}
+            style={({ pressed }) => [styles.moreHeader, pressed && styles.pressed]}
+          >
+            <View style={styles.pickerCopy}>
+              <Text style={styles.cardTitle}>Дополнительно</Text>
+              <Text style={styles.helper}>{moreSummary}</Text>
+            </View>
+            <PoraIcon color={theme.muted} name={moreOpen ? 'chevron-up' : 'chevron-down'} size={24} />
+          </Pressable>
+
+          {moreOpen ? (
             <>
+              <Field
+                accessibilityLabel="Связь с едой"
+                label="Связь с едой"
+                onChangeText={setFoodRelation}
+                placeholder="Например, после завтрака"
+                value={foodRelation}
+              />
+              <View style={styles.chips}>
+                {foodChoices.map((choice) => {
+                  const active = foodRelation.trim().toLowerCase() === choice;
+                  return (
+                    <Pressable
+                      accessibilityLabel={`Связь с едой: ${choice}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      key={choice}
+                      onPress={() => setFoodRelation(active ? '' : choice)}
+                      style={({ pressed }) => [
+                        styles.chip,
+                        active && styles.chipActive,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                        {choice}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
               <View style={styles.scheduleDivider} />
 
               <View style={styles.pickerGroup}>
-                <Text style={styles.label}>Время приема</Text>
+                <Text style={styles.label}>Как часто</Text>
                 <View style={styles.chipsTight}>
-                  {timePresets.map((preset) => {
-                    const active = times.includes(preset.time);
+                  {scheduleChoices.map(({ id, label }) => {
+                    const active = activeChoice === id;
                     return (
                       <Pressable
-                        accessibilityLabel={`Быстрый выбор: ${preset.label}`}
+                        accessibilityLabel={`Как часто: ${label}`}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
-                        key={preset.time}
-                        onPress={() => toggleTimePreset(preset.time)}
+                        key={id}
+                        onPress={() => chooseSchedule(id)}
                         style={({ pressed }) => [
                           styles.chip,
                           active && styles.chipActive,
                           pressed && styles.pressed,
                         ]}
                       >
-                        <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                          {preset.label}
-                        </Text>
+                        <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
                       </Pressable>
                     );
                   })}
                 </View>
 
-                <View style={styles.timeList}>
-                  {times.map((time, index) => (
-                    <View key={`slot-${index}`} style={styles.timeRow}>
-                      <Pressable
-                        accessibilityLabel={`Выбрать время: ${time}`}
-                        accessibilityRole="button"
-                        onPress={() => setPickerTarget({ kind: 'time', index })}
-                        style={({ pressed }) => [
-                          styles.pickerButton,
-                          styles.timePickerButton,
-                          pressed && styles.pressed,
-                        ]}
-                      >
-                        <View style={styles.pickerIconTile}>
-                          <PoraIcon color={theme.primaryInk} name="clock-outline" size={20} />
-                        </View>
-                        <View style={styles.pickerCopy}>
-                          <Text style={styles.pickerCaption}>Прием {index + 1}</Text>
-                          <Text style={styles.timeValue}>{time}</Text>
-                        </View>
-                        <Text style={styles.changeText}>Изменить</Text>
-                      </Pressable>
-                      {times.length > 1 ? (
+                {scheduleKind === 'weekdays' ? (
+                  <View style={styles.weekdayRow}>
+                    {weekdayChoices.map((label, index) => {
+                      const day = index + 1;
+                      const active = weekdays.includes(day);
+                      return (
                         <Pressable
-                          accessibilityLabel={`Удалить время: ${time}`}
-                          accessibilityRole="button"
-                          hitSlop={6}
-                          onPress={() => removeTime(index)}
+                          accessibilityLabel={`${weekdayNames[index]}${active ? ', выбран' : ''}`}
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: active }}
+                          key={label}
+                          onPress={() => toggleWeekday(day)}
                           style={({ pressed }) => [
-                            styles.removeTimeButton,
+                            styles.weekday,
+                            active && styles.weekdayActive,
                             pressed && styles.pressed,
                           ]}
                         >
-                          <PoraIcon color={theme.danger} name="close" size={18} />
+                          <Text style={[styles.weekdayText, active && styles.weekdayTextActive]}>
+                            {label}
+                          </Text>
                         </Pressable>
-                      ) : null}
-                    </View>
-                  ))}
-                </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
 
+                {activeChoice === 'interval' ? (
+                  <Stepper
+                    label="Раз в сколько дней"
+                    max={60}
+                    min={3}
+                    onChange={(next) => {
+                      setScheduleTouched(true);
+                      setEveryDays(next);
+                    }}
+                    value={everyDays}
+                  />
+                ) : null}
+
+                {scheduleKind === 'cycle' ? (
+                  <View style={styles.stepperGroup}>
+                    <Stepper
+                      label="Дней приема"
+                      max={365}
+                      min={1}
+                      onChange={(next) => {
+                        setScheduleTouched(true);
+                        setOnDays(next);
+                      }}
+                      value={onDays}
+                    />
+                    <Stepper
+                      label="Дней перерыва"
+                      max={365}
+                      min={1}
+                      onChange={(next) => {
+                        setScheduleTouched(true);
+                        setOffDays(next);
+                      }}
+                      value={offDays}
+                    />
+                  </View>
+                ) : null}
+
+                {scheduleKind !== 'daily' ? (
+                  <Text style={styles.scheduleHint}>
+                    {scheduleKind === 'asNeeded'
+                      ? 'Без напоминаний. Отмечайте прием на главном экране, когда он был.'
+                      : `${describeSchedule(currentSchedule())}, отсчет от даты начала.`}
+                  </Text>
+                ) : null}
+              </View>
+
+              <View style={styles.scheduleDivider} />
+
+              <View style={styles.pickerGroup}>
+                <Text style={styles.label}>Период курса</Text>
                 <Pressable
-                  accessibilityLabel="Добавить время приема"
+                  accessibilityLabel={`Выбрать дату начала: ${startDay}`}
                   accessibilityRole="button"
-                  onPress={addTime}
-                  style={({ pressed }) => [styles.addTimeButton, pressed && styles.pressed]}
-                >
-                  <PoraIcon color={theme.primaryInk} name="plus" size={18} />
-                  <Text style={styles.addTimeText}>Добавить другое время</Text>
-                </Pressable>
-              </View>
-            </>
-          ) : null}
-
-          <View style={styles.scheduleDivider} />
-
-          <View style={styles.pickerGroup}>
-            <Text style={styles.label}>Период курса</Text>
-            <Pressable
-              accessibilityLabel={`Выбрать дату начала: ${startDay}`}
-              accessibilityRole="button"
-              onPress={() => setPickerTarget({ kind: 'start' })}
-              style={({ pressed }) => [styles.pickerButton, pressed && styles.pressed]}
-            >
-              <View style={styles.pickerIconTile}>
-                <PoraIcon color={theme.primaryInk} name="calendar-start" size={20} />
-              </View>
-              <View style={styles.pickerCopy}>
-                <Text style={styles.pickerCaption}>Начало</Text>
-                <Text style={styles.dateValue}>{formatDay(startDay)}</Text>
-              </View>
-              <Text style={styles.changeText}>Изменить</Text>
-            </Pressable>
-
-            {endDay ? (
-              <View style={styles.timeRow}>
-                <Pressable
-                  accessibilityLabel={`Выбрать дату окончания: ${endDay}`}
-                  accessibilityRole="button"
-                  onPress={() => setPickerTarget({ kind: 'end' })}
-                  style={({ pressed }) => [
-                    styles.pickerButton,
-                    styles.timePickerButton,
-                    pressed && styles.pressed,
-                  ]}
+                  onPress={() => setPickerTarget({ kind: 'start' })}
+                  style={({ pressed }) => [styles.pickerButton, pressed && styles.pressed]}
                 >
                   <View style={styles.pickerIconTile}>
-                    <PoraIcon color={theme.primaryInk} name="calendar-end" size={20} />
+                    <PoraIcon color={theme.primaryInk} name="calendar-start" size={20} />
                   </View>
                   <View style={styles.pickerCopy}>
-                    <Text style={styles.pickerCaption}>Окончание</Text>
-                    <Text style={styles.dateValue}>{formatDay(endDay)}</Text>
+                    <Text style={styles.pickerCaption}>Начало</Text>
+                    <Text style={styles.dateValue}>{formatDay(startDay)}</Text>
                   </View>
                   <Text style={styles.changeText}>Изменить</Text>
                 </Pressable>
-                <Pressable
-                  accessibilityLabel="Убрать дату окончания"
-                  accessibilityRole="button"
-                  hitSlop={6}
-                  onPress={() => setEndDay('')}
-                  style={({ pressed }) => [
-                    styles.removeTimeButton,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <PoraIcon color={theme.danger} name="close" size={18} />
-                </Pressable>
+
+                {endDay ? (
+                  <View style={styles.timeRow}>
+                    <Pressable
+                      accessibilityLabel={`Выбрать дату окончания: ${endDay}`}
+                      accessibilityRole="button"
+                      onPress={() => setPickerTarget({ kind: 'end' })}
+                      style={({ pressed }) => [
+                        styles.pickerButton,
+                        styles.timePickerButton,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <View style={styles.pickerIconTile}>
+                        <PoraIcon color={theme.primaryInk} name="calendar-end" size={20} />
+                      </View>
+                      <View style={styles.pickerCopy}>
+                        <Text style={styles.pickerCaption}>Окончание</Text>
+                        <Text style={styles.dateValue}>{formatDay(endDay)}</Text>
+                      </View>
+                      <Text style={styles.changeText}>Изменить</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityLabel="Убрать дату окончания"
+                      accessibilityRole="button"
+                      hitSlop={6}
+                      onPress={() => setEndDay('')}
+                      style={({ pressed }) => [
+                        styles.removeTimeButton,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <PoraIcon color={theme.danger} name="close" size={18} />
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    accessibilityLabel="Добавить дату окончания"
+                    accessibilityRole="button"
+                    onPress={() => setPickerTarget({ kind: 'end' })}
+                    style={({ pressed }) => [
+                      styles.optionalDateButton,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <PoraIcon color={theme.primaryInk} name="calendar-plus" size={19} />
+                    <View style={styles.pickerCopy}>
+                      <Text style={styles.optionalDateTitle}>Добавить дату окончания</Text>
+                      <Text style={styles.helper}>Не нужна, если курс постоянный</Text>
+                    </View>
+                  </Pressable>
+                )}
               </View>
-            ) : (
-              <Pressable
-                accessibilityLabel="Добавить дату окончания"
-                accessibilityRole="button"
-                onPress={() => setPickerTarget({ kind: 'end' })}
-                style={({ pressed }) => [
-                  styles.optionalDateButton,
-                  pressed && styles.pressed,
-                ]}
+
+              <View style={styles.scheduleDivider} />
+
+              <Text
+                onLayout={(event) => {
+                  stockY.current = event.nativeEvent.layout.y;
+                }}
+                style={styles.cardTitle}
               >
-                <PoraIcon color={theme.primaryInk} name="calendar-plus" size={19} />
-                <View style={styles.pickerCopy}>
-                  <Text style={styles.optionalDateTitle}>Добавить дату окончания</Text>
-                  <Text style={styles.helper}>Не нужна, если курс постоянный</Text>
-                </View>
-              </Pressable>
-            )}
-          </View>
-
-          {pickerTarget && pickerDate && Platform.OS !== 'web' ? (
-            <View style={Platform.OS === 'ios' ? styles.inlinePicker : undefined}>
-              <DateTimePicker
-                display="spinner"
-                is24Hour
-                minimumDate={pickerMinDate}
-                mode={pickerTarget.kind === 'time' ? 'time' : 'date'}
-                negativeButton={PICKER_NEGATIVE_BUTTON}
-                onDismiss={onPickerDismiss}
-                onValueChange={onPickerValueChange}
-                positiveButton={PICKER_POSITIVE_BUTTON}
-                testID="native-date-time-picker"
-                value={pickerDate}
-              />
-              {Platform.OS === 'ios' ? (
-                <Pressable
-                  accessibilityLabel="Закрыть выбор даты и времени"
-                  accessibilityRole="button"
-                  onPress={() => setPickerTarget(undefined)}
-                  style={styles.pickerDoneButton}
-                >
-                  <Text style={styles.pickerDoneText}>Готово</Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Остаток дома</Text>
-          <Field
-            accessibilityLabel="Остаток"
-            keyboardType="decimal-pad"
-            label="Сколько осталось"
-            onChangeText={setStockQuantity}
-            placeholder="Например, 28"
-            value={stockQuantity}
-          />
-          <View style={styles.chipsTight}>
-            {(stockUnit.trim() && !unitChoices.includes(stockUnit.trim().toLowerCase())
-              ? [...unitChoices, stockUnit.trim().toLowerCase()]
-              : unitChoices
-            ).map((unit) => {
-              const active = stockUnit.trim().toLowerCase() === unit;
-              return (
-                <Pressable
-                  accessibilityLabel={`Единица: ${unit}`}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  key={unit}
-                  onPress={() => setStockUnit(unit)}
-                  style={({ pressed }) => [
-                    styles.chip,
-                    active && styles.chipActive,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>{unit}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          {forecast !== null ? (
-            <View style={styles.forecastPill}>
-              <PoraIcon color={theme.success} name="calendar-clock" size={16} />
-              <Text style={styles.forecast}>
-                Хватит примерно на {formatDays(forecast)}
+                Остаток дома
               </Text>
-            </View>
-          ) : (
-            <Text style={styles.scheduleHint}>
-              Остаток уменьшается сам после каждой отметки о приеме.
-            </Text>
-          )}
-          <Field
-            accessibilityLabel="Предупредить при остатке"
-            keyboardType="decimal-pad"
-            label="Напомнить купить, когда останется"
-            helper={stockUnit.trim() ? `Столько ${stockUnit.trim()} или меньше` : undefined}
-            onChangeText={setLowStockThreshold}
-            placeholder="5"
-            value={lowStockThreshold}
-          />
+              <Field
+                accessibilityLabel="Остаток"
+                autoFocus={focusStock}
+                keyboardType="decimal-pad"
+                label="Сколько осталось"
+                onChangeText={setStockQuantity}
+                placeholder="Например, 28"
+                value={stockQuantity}
+              />
+              <View style={styles.chipsTight}>
+                {(stockUnit.trim() && !unitChoices.includes(stockUnit.trim().toLowerCase())
+                  ? [...unitChoices, stockUnit.trim().toLowerCase()]
+                  : unitChoices
+                ).map((unit) => {
+                  const active = stockUnit.trim().toLowerCase() === unit;
+                  return (
+                    <Pressable
+                      accessibilityLabel={`Единица: ${unit}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      key={unit}
+                      onPress={() => setStockUnit(unit)}
+                      style={({ pressed }) => [
+                        styles.chip,
+                        active && styles.chipActive,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text style={[styles.chipText, active && styles.chipTextActive]}>{unit}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {forecast !== null ? (
+                <View style={styles.forecastPill}>
+                  <PoraIcon color={theme.success} name="calendar-clock" size={16} />
+                  <Text style={styles.forecast}>
+                    Хватит примерно на {formatDays(forecast)}
+                  </Text>
+                </View>
+              ) : (
+                <Text style={styles.scheduleHint}>
+                  Остаток уменьшается сам после каждой отметки о приеме.
+                </Text>
+              )}
+              <Field
+                accessibilityLabel="Предупредить при остатке"
+                keyboardType="decimal-pad"
+                label="Напомнить купить, когда останется"
+                helper={stockUnit.trim() ? `Столько ${stockUnit.trim()} или меньше` : undefined}
+                onChangeText={setLowStockThreshold}
+                placeholder="5"
+                value={lowStockThreshold}
+              />
+            </>
+          ) : null}
         </View>
 
         <Text style={styles.notice}>
@@ -1114,6 +1210,33 @@ export function AddMedicationScreen({
           </View>
         ) : null}
       </ScrollView>
+
+      {pickerTarget && pickerDate && Platform.OS !== 'web' ? (
+        <View style={Platform.OS === 'ios' ? styles.inlinePicker : undefined}>
+          <DateTimePicker
+            display="spinner"
+            is24Hour
+            minimumDate={pickerMinDate}
+            mode={pickerTarget.kind === 'time' ? 'time' : 'date'}
+            negativeButton={PICKER_NEGATIVE_BUTTON}
+            onDismiss={onPickerDismiss}
+            onValueChange={onPickerValueChange}
+            positiveButton={PICKER_POSITIVE_BUTTON}
+            testID="native-date-time-picker"
+            value={pickerDate}
+          />
+          {Platform.OS === 'ios' ? (
+            <Pressable
+              accessibilityLabel="Закрыть выбор даты и времени"
+              accessibilityRole="button"
+              onPress={() => setPickerTarget(undefined)}
+              style={styles.pickerDoneButton}
+            >
+              <Text style={styles.pickerDoneText}>Готово</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
 
       <View style={[styles.footer, { paddingBottom: Math.max(14, insets.bottom + 4) }]}>
         <Pressable
@@ -1144,7 +1267,7 @@ export function AddMedicationScreen({
           {
             label: 'Изменить время',
             onPress: () =>
-              scrollRef.current?.scrollTo({ y: Math.max(0, scheduleY.current - 12), animated: true }),
+              scrollRef.current?.scrollTo({ y: timesY.current, animated: true }),
           },
         ]}
         onClose={() => setConfirmDefault(false)}
@@ -1415,6 +1538,12 @@ const createStyles = (theme: Theme) => ({
     justifyContent: 'center' as const,
     backgroundColor: theme.surfaceAlt,
   },
+  // Утро, день и вечер стоят одной строкой и на узком телефоне.
+  presetChip: {
+    flexGrow: 1,
+    paddingHorizontal: 6,
+    alignItems: 'center' as const,
+  },
   chipActive: {
     borderColor: theme.primary,
     backgroundColor: theme.primary,
@@ -1636,6 +1765,12 @@ const createStyles = (theme: Theme) => ({
     fontSize: 14,
     lineHeight: 19,
     fontWeight: '700' as const,
+  },
+  moreHeader: {
+    minHeight: 48,
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 12,
   },
   inlinePicker: {
     borderTopWidth: 1,

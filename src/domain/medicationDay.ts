@@ -1,4 +1,4 @@
-import { toLocalDayKey } from './localDay';
+import { localTime, shiftDay, toLocalDayKey } from './localDay';
 
 export type DoseStatus = 'taken' | 'skipped' | 'due' | 'postponed' | 'upcoming';
 
@@ -68,6 +68,8 @@ export type MedicationEvent =
   | UndoneMedicationEvent;
 
 export interface MedicationDoseProjection extends MedicationPlanItem {
+  /** The day the dose belongs to. After midnight it can still be about yesterday's. */
+  dayKey?: string;
   displayMinutes: number;
   status: DoseStatus;
   /** When the dose was marked taken or skipped (ISO), for «Принято в 08:12». */
@@ -78,7 +80,64 @@ export interface MedicationDayProjection {
   completedCount: number;
   skippedCount: number;
   doses: MedicationDoseProjection[];
-  nextDose?: MedicationDoseProjection;
+}
+
+/** An undo names its target by id, so it counts on whatever day it was pressed, midnight included. */
+export function undoneEventIds(events: MedicationEvent[]): Set<string> {
+  return new Set(
+    events.flatMap((event) => (event.type === 'undone' ? [event.targetEventId] : [])),
+  );
+}
+
+/** Doses of `dayKey` whose latest answer – taken or skipped – has not been undone. */
+export function answeredDoseIds(events: MedicationEvent[], dayKey: string): Set<string> {
+  const undone = undoneEventIds(events);
+  return new Set(
+    events.flatMap((event) =>
+      (event.type === 'taken' || event.type === 'skipped') &&
+      (!event.dayKey || event.dayKey === dayKey) &&
+      !undone.has(event.id)
+        ? [event.doseId]
+        : [],
+    ),
+  );
+}
+
+/**
+ * When the postponed dose comes back. The screen, the alarm and the plan all take it from here. The latest
+ * press decides, counted from its own moment: «+10 мин» at 09:03 means 09:13, however many came before.
+ * Pressed ahead of time it counts from the plan: a 09:00 dose postponed at 08:40 comes at 09:10.
+ */
+export function postponedUntil(
+  events: MedicationEvent[],
+  dose: { id: string; scheduledMinutes: number },
+  dayKey?: string,
+): Date | null {
+  const undone = undoneEventIds(events);
+  const latest = events
+    .filter(
+      (event): event is PostponedMedicationEvent =>
+        event.type === 'postponed' &&
+        event.doseId === dose.id &&
+        (!dayKey || !event.dayKey || event.dayKey === dayKey) &&
+        !undone.has(event.id) &&
+        !Number.isNaN(Date.parse(event.recordedAt)),
+    )
+    .reduce<PostponedMedicationEvent | null>(
+      (last, event) =>
+        last && Date.parse(last.recordedAt) > Date.parse(event.recordedAt) ? last : event,
+      null,
+    );
+  if (!latest) return null;
+  const pressedAt = new Date(latest.recordedAt);
+  const planned = localTime(latest.dayKey ?? toLocalDayKey(pressedAt), dose.scheduledMinutes);
+  return new Date(Math.max(pressedAt.getTime(), planned.getTime()) + latest.minutes * 60_000);
+}
+
+/** Minutes from the start of `dayKey`; past midnight they go on from 24:00, so 00:05 stays later than 23:55. */
+function minutesOfDay(date: Date, dayKey = toLocalDayKey(date)) {
+  const minutes = date.getHours() * 60 + date.getMinutes();
+  return toLocalDayKey(date) > dayKey ? minutes + 24 * 60 : minutes;
 }
 
 export function projectMedicationDay(
@@ -89,56 +148,23 @@ export function projectMedicationDay(
   const scopedEvents = dayKey
     ? events.filter((event) => !event.dayKey || event.dayKey === dayKey)
     : events;
-  const undoneEventIds = new Set(
-    scopedEvents
-      .filter((event): event is UndoneMedicationEvent => event.type === 'undone')
-      .map(({ targetEventId }) => targetEventId),
-  );
-  const activeEvents = scopedEvents.filter(
-    (
-      event,
-    ): event is
-      | TakenMedicationEvent
-      | SkippedMedicationEvent
-      | PostponedMedicationEvent =>
-      event.type !== 'undone' && !undoneEventIds.has(event.id),
-  );
+  const undone = undoneEventIds(events);
   const terminalStatusByDose = new Map<string, 'taken' | 'skipped'>();
   const answeredAtByDose = new Map<string, string>();
-  const postponementsByDose = new Map<string, PostponedMedicationEvent[]>();
-  for (const event of activeEvents) {
-    if (event.type === 'taken' || event.type === 'skipped') {
+  for (const event of scopedEvents) {
+    if ((event.type === 'taken' || event.type === 'skipped') && !undone.has(event.id)) {
       terminalStatusByDose.set(event.doseId, event.type);
       answeredAtByDose.set(event.doseId, event.recordedAt);
-    } else {
-      postponementsByDose.set(event.doseId, [
-        ...(postponementsByDose.get(event.doseId) ?? []),
-        event,
-      ]);
     }
-  }
-  // A postponement counts from the moment it was pressed: «+10 мин» at 20:15 means 20:25,
-  // even if the dose was planned for 20:00.
-  function postponedUntil(scheduledMinutes: number, postponements: PostponedMedicationEvent[]) {
-    let until = scheduledMinutes;
-    for (const event of postponements) {
-      const pressed = new Date(event.recordedAt);
-      const pressedMinutes =
-        !dayKey || toLocalDayKey(pressed) === dayKey
-          ? pressed.getHours() * 60 + pressed.getMinutes()
-          : scheduledMinutes;
-      until = Math.max(until + event.minutes, pressedMinutes + event.minutes);
-    }
-    return Math.min(until, 24 * 60 - 1);
   }
   let dueAssigned = false;
 
   const doses = plan.map((item) => {
     const terminalStatus = terminalStatusByDose.get(item.id);
-    const postponements = postponementsByDose.get(item.id) ?? [];
+    const until = terminalStatus ? null : postponedUntil(events, item, dayKey);
     const status: DoseStatus = terminalStatus
       ? terminalStatus
-      : postponements.length > 0
+      : until
         ? 'postponed'
         : !dueAssigned
           ? 'due'
@@ -150,10 +176,8 @@ export function projectMedicationDay(
 
     return {
       ...item,
-      displayMinutes:
-        postponements.length > 0 && !terminalStatus
-          ? postponedUntil(item.scheduledMinutes, postponements)
-          : item.scheduledMinutes,
+      ...(dayKey ? { dayKey } : {}),
+      displayMinutes: until ? minutesOfDay(until, dayKey) : item.scheduledMinutes,
       status,
       ...(terminalStatus ? { answeredAt: answeredAtByDose.get(item.id) } : {}),
     };
@@ -165,6 +189,62 @@ export function projectMedicationDay(
     completedCount,
     skippedCount,
     doses,
-    nextDose: doses.find(({ status }) => status === 'due' || status === 'postponed'),
   };
+}
+
+/** Half an hour on both sides of a dose it can be marked in one touch. After that it is overdue. */
+export const doseWindowMinutes = 30;
+
+export type DosePhase = 'ahead' | 'due' | 'overdue';
+
+/** `BoardDose.phase` in DoseBoard.kt. Both times are minutes from the start of the same day. */
+export function dosePhase({ displayMinutes }: { displayMinutes: number }, currentMinutes: number): DosePhase {
+  if (currentMinutes < displayMinutes - doseWindowMinutes) return 'ahead';
+  return currentMinutes > displayMinutes + doseWindowMinutes ? 'overdue' : 'due';
+}
+
+/** Doses of a day without an answer, their time counted in minutes from the start of today. */
+export function unansweredDoses(
+  plan: MedicationPlanItem[],
+  events: MedicationEvent[],
+  now: Date,
+  /** -1 for yesterday, 1 for tomorrow. */
+  dayOffset = 0,
+): MedicationDoseProjection[] {
+  return projectMedicationDay(plan, events, shiftDay(toLocalDayKey(now), dayOffset))
+    .doses.filter(({ status }) => status !== 'taken' && status !== 'skipped')
+    .map((dose) => ({ ...dose, displayMinutes: dose.displayMinutes + dayOffset * 24 * 60 }));
+}
+
+/**
+ * The dose the «Сегодня» card and the home screen widget are about, the same one at any moment: a person who
+ * sees two different doses offered cannot tell which one they are marking. What is due now goes before what
+ * was missed earlier: in the evening «Принял» must not land on the forgotten morning dose. Of the missed ones
+ * it is the last, of the coming ones the first. A late evening dose stays after midnight until its time is out.
+ *
+ * `DoseBoard.nearest` in Kotlin does the same, both are held to `nearest` in contract/doseWidget.json.
+ */
+export function nearestDose(
+  planOf: (dayKey: string) => MedicationPlanItem[],
+  events: MedicationEvent[],
+  now: Date,
+): MedicationDoseProjection | undefined {
+  const today = toLocalDayKey(now);
+  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  const inPhase = (phase: DosePhase, doses: MedicationDoseProjection[]) =>
+    doses.filter((dose) => dosePhase(dose, currentMinutes) === phase);
+  const first = (doses: MedicationDoseProjection[], sign: 1 | -1 = 1) =>
+    doses.reduce<MedicationDoseProjection | undefined>(
+      (best, dose) =>
+        best && sign * best.displayMinutes <= sign * dose.displayMinutes ? best : dose,
+      undefined,
+    );
+
+  const open = unansweredDoses(planOf(today), events, now);
+  const late = unansweredDoses(planOf(shiftDay(today, -1)), events, now, -1);
+  return (
+    first(inPhase('due', [...late, ...open])) ??
+    first(inPhase('overdue', open), -1) ??
+    first(inPhase('ahead', [...late, ...open]))
+  );
 }

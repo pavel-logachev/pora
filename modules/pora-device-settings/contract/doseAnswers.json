@@ -1,0 +1,122 @@
+[
+  {
+    "name": "nothing is answered",
+    "now": [2026, 12, 28, 9, 15],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:repeat-1", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": false
+  },
+  {
+    "name": "a repeat of an answered dose",
+    "now": [2026, 12, 28, 9, 15],
+    "known": [{ "doseId": "d", "dayKey": "2026-12-28", "state": "answered" }],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:repeat-1", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": true
+  },
+  {
+    "name": "an answer that has not reached the database yet",
+    "now": [2026, 12, 28, 9, 15],
+    "pending": [{ "id": "1", "doseId": "d", "dayKey": "2026-12-28", "state": "answered" }],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:repeat-1", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": true
+  },
+  {
+    "name": "an undo that has not reached the database yet",
+    "now": [2026, 12, 28, 9, 15],
+    "known": [{ "doseId": "d", "dayKey": "2026-12-28", "state": "answered" }],
+    "pending": [{ "id": "2", "doseId": "d", "dayKey": "2026-12-28", "state": "open" }],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:repeat-1", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": false
+  },
+  {
+    "name": "marked again after an undo",
+    "now": [2026, 12, 28, 9, 15],
+    "pending": [
+      { "id": "1", "doseId": "d", "dayKey": "2026-12-28", "state": "answered" },
+      { "id": "2", "doseId": "d", "dayKey": "2026-12-28", "state": "open" },
+      { "id": "3", "doseId": "d", "dayKey": "2026-12-28", "state": "answered" }
+    ],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:repeat-1", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": true
+  },
+  {
+    "name": "the daily reminder of a dose marked ahead",
+    "now": [2026, 12, 28, 9, 0],
+    "known": [{ "doseId": "d", "dayKey": "2026-12-28", "state": "answered" }],
+    "reminder": { "identifier": "pora:c:d:daily", "data": { "kind": "dose", "scheduledMinutes": 540 } },
+    "silent": true
+  },
+  {
+    "name": "the daily reminder of the next day",
+    "now": [2026, 12, 29, 9, 0],
+    "known": [{ "doseId": "d", "dayKey": "2026-12-28", "state": "answered" }],
+    "reminder": { "identifier": "pora:c:d:daily", "data": { "kind": "dose", "scheduledMinutes": 540 } },
+    "silent": false
+  },
+  {
+    "name": "a late evening dose delivered after midnight",
+    "now": [2026, 12, 29, 0, 3],
+    "known": [{ "doseId": "d", "dayKey": "2026-12-28", "state": "answered" }],
+    "reminder": { "identifier": "pora:c:d:daily", "data": { "kind": "dose", "scheduledMinutes": 1430 } },
+    "silent": true
+  },
+  {
+    "name": "another dose of the same medicine",
+    "now": [2026, 12, 28, 9, 15],
+    "known": [{ "doseId": "other", "dayKey": "2026-12-28", "state": "answered" }],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:repeat-1", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": false
+  },
+  {
+    "name": "an old repeat inside «+1 час»",
+    "now": [2026, 12, 28, 9, 15],
+    "pending": [{ "id": "1", "doseId": "d", "dayKey": "2026-12-28", "state": "postponed", "until": [2026, 12, 28, 10, 2] }],
+    "scheduled": ["pora:c:d:2026-12-28:snooze"],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:repeat-1", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": true
+  },
+  {
+    "name": "an old repeat when the snooze was never scheduled",
+    "now": [2026, 12, 28, 9, 15],
+    "pending": [{ "id": "1", "doseId": "d", "dayKey": "2026-12-28", "state": "postponed", "until": [2026, 12, 28, 10, 2] }],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:repeat-1", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": false
+  },
+  {
+    "name": "a repeat after the postponed moment has passed",
+    "now": [2026, 12, 28, 10, 5],
+    "known": [{ "doseId": "d", "dayKey": "2026-12-28", "state": "postponed", "until": [2026, 12, 28, 10, 2] }],
+    "scheduled": ["pora:c:d:2026-12-28:snooze"],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:repeat-1", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": false
+  },
+  {
+    "name": "the snooze itself, delivered a moment early",
+    "now": [2026, 12, 28, 10, 1],
+    "known": [{ "doseId": "d", "dayKey": "2026-12-28", "state": "postponed", "until": [2026, 12, 28, 10, 2] }],
+    "scheduled": ["pora:c:d:2026-12-28:snooze"],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:snooze", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": false
+  },
+  {
+    "name": "a snooze of a dose taken meanwhile",
+    "now": [2026, 12, 28, 10, 2],
+    "known": [{ "doseId": "d", "dayKey": "2026-12-28", "state": "postponed", "until": [2026, 12, 28, 10, 2] }],
+    "pending": [{ "id": "1", "doseId": "d", "dayKey": "2026-12-28", "state": "answered" }],
+    "reminder": { "identifier": "pora:c:d:2026-12-28:snooze", "data": { "kind": "repeat", "scheduledMinutes": 540, "scheduledDayKey": "2026-12-28" } },
+    "silent": true
+  },
+  {
+    "name": "the stock warning",
+    "now": [2026, 12, 28, 10, 0],
+    "known": [{ "doseId": "", "dayKey": "2026-12-28", "state": "answered" }],
+    "reminder": { "identifier": "pora:stock:c", "data": { "kind": "stock", "doseId": "", "scheduledMinutes": 600, "scheduledDayKey": "2026-12-28" } },
+    "silent": false
+  },
+  {
+    "name": "the test reminder",
+    "now": [2026, 12, 28, 10, 0],
+    "known": [{ "doseId": "d", "dayKey": "2026-12-28", "state": "answered" }],
+    "reminder": { "identifier": "pora:test:1", "data": { "source": "pora-test" } },
+    "silent": false
+  }
+]

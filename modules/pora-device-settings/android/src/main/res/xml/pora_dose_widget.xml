@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- updatePeriodMillis is only a safety net: the widget sets an alarm for its next change by itself. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+  android:description="@string/pora_widget_description"
+  android:initialLayout="@layout/pora_dose_widget"
+  android:minHeight="128dp"
+  android:minResizeHeight="128dp"
+  android:minResizeWidth="180dp"
+  android:minWidth="180dp"
+  android:previewLayout="@layout/pora_dose_widget_preview"
+  android:resizeMode="horizontal|vertical"
+  android:targetCellHeight="2"
+  android:targetCellWidth="3"
+  android:updatePeriodMillis="21600000"
+  android:widgetCategory="home_screen" />

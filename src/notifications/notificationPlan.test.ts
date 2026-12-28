@@ -1,4 +1,4 @@
-import { buildNotificationPlan } from './notificationPlan';
+import { buildNotificationPlan, currentAnswers } from './notificationPlan';
 import type { MedicationCourse } from '../domain/medicationCourse';
 import type { MedicationEvent } from '../domain/medicationDay';
 
@@ -159,6 +159,58 @@ describe('notification plan', () => {
       ],
     }).filter((job) => job.kind === 'repeat' && job.scheduledDayKey === '2026-07-28');
     expect(afterTaken).toEqual([]);
+  });
+
+  it('leaves the recurring alarm of a dose marked ahead alone and tells Android to keep it silent', () => {
+    const now = new Date(2026, 6, 28, 8, 40, 0);
+    const taken: MedicationEvent = {
+      id: 'early',
+      type: 'taken',
+      doseId: 'time-9',
+      dayKey: '2026-07-28',
+      recordedAt: now.toISOString(),
+    };
+    const undone: MedicationEvent = {
+      id: 'undo',
+      type: 'undone',
+      targetEventId: 'early',
+      dayKey: '2026-07-28',
+      recordedAt: now.toISOString(),
+    };
+    const doses = (overrides: Partial<MedicationCourse>, events: MedicationEvent[]) =>
+      buildNotificationPlan([course({ stockQuantity: null, ...overrides })], now, { events })
+        .filter((job) => job.kind === 'dose' && job.doseId === 'time-9')
+        .map((job) => job.id.replace('pora:course-1:time-9:', ''));
+
+    expect(doses({}, [taken])).toEqual(['daily']);
+    expect(doses({ schedule: { kind: 'weekdays', weekdays: [2, 5] } }, [taken])).toEqual([
+      'weekly-2',
+      'weekly-5',
+    ]);
+    expect(doses({ endDay: '2026-07-30' }, [taken])).toEqual(['2026-07-29', '2026-07-30']);
+    expect(doses({ endDay: '2026-07-30' }, [taken, undone])[0]).toBe('2026-07-28');
+
+    expect(currentAnswers([course()], [taken], now)).toEqual([
+      { doseId: 'time-9', dayKey: '2026-07-28', state: 'answered' },
+    ]);
+    expect(currentAnswers([course()], [taken, undone], now)).toEqual([]);
+  });
+
+  it('tells Android when a postponed dose is due, yesterday’s included', () => {
+    const postponed: MedicationEvent = {
+      id: 'late',
+      type: 'postponed',
+      doseId: 'time-9',
+      dayKey: '2026-07-28',
+      recordedAt: new Date(2026, 6, 28, 23, 55).toISOString(),
+      minutes: 10,
+    };
+    const until = new Date(2026, 6, 29, 0, 5).getTime();
+    expect(currentAnswers([course()], [postponed], new Date(2026, 6, 29, 0, 1))).toEqual([
+      { doseId: 'time-9', dayKey: '2026-07-28', state: 'postponed', until },
+    ]);
+    // Also once that moment has passed: the reminders are over with it, but the widget goes on showing it.
+    expect(currentAnswers([course()], [postponed], new Date(until + 60_000))).toHaveLength(1);
   });
 
   it('keeps a snoozed dose across reconciles and moves repeats after it', () => {

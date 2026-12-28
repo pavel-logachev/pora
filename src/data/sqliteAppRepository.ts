@@ -333,6 +333,14 @@ export function createSqliteAppRepository(
     return rows.map(({ payload_json }) => parsePayload(payload_json) as unknown as MedicationEvent);
   }
 
+  async function getSetting(key: string): Promise<string | null> {
+    const row = await db.getFirstAsync<{ value: string }>(
+      'SELECT value FROM app_settings WHERE key = ?',
+      key,
+    );
+    return row?.value ?? null;
+  }
+
   return {
     createCourse(input) {
       return enqueue(async () => {
@@ -367,7 +375,7 @@ export function createSqliteAppRepository(
       });
     },
 
-    updateCourse(courseId, input) {
+    updateCourse(courseId, input, opened) {
       return enqueue(async () => {
         const existing = (await listCourses()).find(({ id }) => id === courseId);
         if (!existing) throw new Error('Курс не найден');
@@ -396,7 +404,10 @@ export function createSqliteAppRepository(
             id: previousTimes.get(scheduledMinutes) ?? createId(),
             scheduledMinutes,
           })),
-          stockQuantity: normalized.stockQuantity,
+          stockQuantity:
+            opened && opened.stockQuantity === normalized.stockQuantity
+              ? existing.stockQuantity
+              : normalized.stockQuantity,
           stockUnit: normalized.stockUnit,
           lowStockThreshold: normalized.lowStockThreshold,
           updatedAt: now().toISOString(),
@@ -442,6 +453,17 @@ export function createSqliteAppRepository(
     listCourses,
 
     loadMedicationEvents: loadEvents,
+
+    loadReminderState() {
+      return enqueue(async () => {
+        const [courses, events, repeatMinutes] = await Promise.all([
+          listCourses(),
+          loadEvents(),
+          getSetting('repeatMinutes'),
+        ]);
+        return { courses, events, repeatMinutes };
+      });
+    },
 
     appendMedicationEvent(event) {
       return enqueue(async () => {
@@ -491,7 +513,9 @@ export function createSqliteAppRepository(
             const amount = parseDoseAmount(course.dose);
             if (event.type === 'taken' && course.stockQuantity !== null && amount) {
               stockCourse = course;
-              stockDelta = -amount;
+              // What really comes off: an undo must not add a tablet that was not there.
+              const left = roundStock(course.stockQuantity - amount);
+              stockDelta = -roundStock(course.stockQuantity - left);
               payload = { ...payload, stockDelta };
             }
           }
@@ -542,13 +566,7 @@ export function createSqliteAppRepository(
       });
     },
 
-    async getSetting(key) {
-      const row = await db.getFirstAsync<{ value: string }>(
-        'SELECT value FROM app_settings WHERE key = ?',
-        key,
-      );
-      return row?.value ?? null;
-    },
+    getSetting,
 
     setSetting(key, value) {
       return enqueue(async () => {

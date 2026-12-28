@@ -34,6 +34,9 @@ const item = {
   isZnvlp: true,
 };
 
+const openMore = (view: Awaited<ReturnType<typeof render>>) =>
+  fireEvent.press(view.getByRole('button', { name: /^Дополнительно/ }));
+
 const nameInput = 'Например, Микардис';
 
 async function renderForm(overrides: Partial<AddMedicationScreenProps> = {}) {
@@ -75,6 +78,7 @@ describe('AddMedicationScreen with the ЕСКЛП directory', () => {
     expect(view.getByDisplayValue('Нурофен Экспресс')).toBeTruthy();
     expect(view.getByDisplayValue('200 мг')).toBeTruthy();
     expect(view.getByDisplayValue('1 капсула')).toBeTruthy();
+    await openMore(view);
     expect(view.getByRole('button', { name: 'Единица: капсул', selected: true })).toBeTruthy();
     expect(view.getByText('Из справочника ЕСКЛП')).toBeTruthy();
     expect(view.queryByText('Подсказки ЕСКЛП')).toBeNull();
@@ -108,6 +112,58 @@ describe('AddMedicationScreen with the ЕСКЛП directory', () => {
     await fireEvent.press(await view.findByRole('button', { name: /Выбрать лекарство: Нурофен/ }));
 
     expect(view.getByDisplayValue('2 капсулы')).toBeTruthy();
+  });
+
+  const zoloft = { ...item, sourceUuid: 'z', tradeName: 'Золофт', dosage: '50 мг', form: 'ТАБЛЕТКИ, ПОКРЫТЫЕ ОБОЛОЧКОЙ' };
+  const cream = { ...item, sourceUuid: 'c', tradeName: 'Бепантен', dosage: '', form: 'КРЕМ' };
+  /** Types the beginning of the name and takes the suggestion. */
+  async function choose(view: Awaited<ReturnType<typeof render>>, name: string) {
+    await fireEvent.changeText(view.getByPlaceholderText(nameInput), name.slice(0, 5));
+    await fireEvent.press(await view.findByRole('button', { name: new RegExp(`Выбрать лекарство: ${name}`) }));
+  }
+  const searchAll = () =>
+    jest.fn((query: string) =>
+      Promise.resolve([zoloft, item, cream].filter(({ tradeName }) => tradeName.startsWith(query))),
+    );
+
+  it('replaces what it filled in when another medicine is chosen instead', async () => {
+    const { view, onSave } = await renderForm({ searchCatalog: searchAll() });
+    await choose(view, 'Золофт');
+    expect(view.getByDisplayValue('1 таблетка')).toBeTruthy();
+    await openMore(view);
+    await fireEvent.changeText(view.getByLabelText('Остаток'), '2');
+    await choose(view, 'Нурофен');
+    // Closed again, the block names the quantity in the right form.
+    await openMore(view);
+    expect(view.getByRole('button', { name: 'Дополнительно: дома 2 капсулы' })).toBeTruthy();
+    await pressAdd(view);
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      medicationName: 'Нурофен Экспресс',
+      strength: '200 мг',
+      form: 'Капсулы',
+      dose: '1 капсула',
+      stockQuantity: 2,
+      stockUnit: 'капсул',
+    });
+
+    // Nothing of the previous medicine stays, even if the directory has nothing to put in its place.
+    await choose(view, 'Бепантен');
+    expect(view.getByLabelText('Дозировка препарата').props.value).toBe('');
+    expect(view.getByLabelText('Количество за один прием').props.value).toBe('');
+  });
+
+  it('keeps what was typed by hand when another medicine is chosen instead', async () => {
+    const { view } = await renderForm({ searchCatalog: searchAll() });
+    await choose(view, 'Золофт');
+    await fireEvent.changeText(view.getByLabelText('Дозировка препарата'), '25 мг');
+    await fireEvent.changeText(view.getByLabelText('Количество за один прием'), 'полтаблетки');
+    await openMore(view);
+    await fireEvent.changeText(view.getByLabelText('Остаток'), '7');
+    await fireEvent.press(view.getByRole('button', { name: 'Единица: доз' }));
+    await choose(view, 'Бепантен');
+    for (const value of ['25 мг', 'полтаблетки', '7']) expect(view.getByDisplayValue(value)).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Единица: доз', selected: true })).toBeTruthy();
   });
 
   it('drops the directory reference when the name is edited by hand', async () => {
@@ -199,6 +255,7 @@ describe('AddMedicationScreen with the ЕСКЛП directory', () => {
     await fireEvent.changeText(view.getByPlaceholderText(nameInput), 'Вручную');
     await fireEvent.changeText(view.getByPlaceholderText('Например, 1 таблетка'), '1 таблетка');
 
+    await openMore(view);
     await fireEvent.press(view.getByRole('button', { name: 'Связь с едой: после еды' }));
     expect(view.getByDisplayValue('после еды')).toBeTruthy();
     await pressAdd(view);
@@ -247,6 +304,8 @@ describe('AddMedicationScreen with the ЕСКЛП directory', () => {
     };
     const { view, onSave } = await renderForm({ course });
 
+    // Nothing is hidden behind «Дополнительно» yet, so it stays closed.
+    expect(view.queryByLabelText('Остаток')).toBeNull();
     expect(view.getByText('Из справочника ЕСКЛП')).toBeTruthy();
     await fireEvent.press(view.getByRole('button', { name: 'Сохранить изменения' }));
 
@@ -255,5 +314,32 @@ describe('AddMedicationScreen with the ЕСКЛП directory', () => {
         expect.objectContaining({ catalogItemUuid: item.sourceUuid, form: 'Капсулы' }),
       ),
     );
+
+    // The person who came to say how much is left sees the field at once.
+    const { view: stock } = await renderForm({ course, focusStock: true });
+    expect(stock.getByLabelText('Остаток').props.autoFocus).toBe(true);
+  });
+
+  it('changes the medicine of a saved course together with what came with it', async () => {
+    const saved = {
+      id: 'course-2',
+      medicationName: 'Золофт',
+      strength: '50 мг',
+      form: 'Таблетки, покрытые оболочкой',
+      catalogSource: 'esklp',
+      catalogItemUuid: 'z',
+      dose: '1 таблетка',
+      startDay: '2026-07-28',
+      endDay: null,
+      isPaused: false,
+      scheduledTimes: [{ id: 'time-1', scheduledMinutes: 540 }],
+      stockQuantity: 10,
+      stockUnit: 'таблеток',
+      lowStockThreshold: 5,
+    } as unknown as MedicationCourse;
+    const { view } = await renderForm({ course: saved, searchCatalog: searchAll() });
+    await choose(view, 'Нурофен');
+    expect(view.getByDisplayValue('1 капсула')).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Единица: капсул', selected: true })).toBeTruthy();
   });
 });
